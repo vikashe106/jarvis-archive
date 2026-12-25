@@ -438,7 +438,7 @@ cd C:\Users\you\jarvis
 **The same tools over MCP.** `jarvis/mcp_server.py` exposes the research commands as
 read-only tools (`mcp__jarvis__xray`, `holdings`, `fundamentals`, `value`, `benford`,
 `evaluate_stock`, `screen`, `optimize`, `pipeline_latest`, `pipeline_run`,
-`pipeline_status`, `context`, `context_learn`, `recent_catalysts`, `note_new`,
+`pipeline_status`, `context`, `context_briefs`, `context_learn`, `recent_catalysts`, `note_new`,
 `note_check`, `refdata_status`, `status`), registered for every Claude Code session in
 this folder by `.mcp.json`. Prefer the tools over shell commands when they are
 available. There is no order, cancel or broker-write tool, and
@@ -467,7 +467,7 @@ jarvis/
                        sizing, sleeves, exits, scan, datafeed, filers, notify
   execution/           engine.py: DecisionEngine (gates, cannot submit)
                        and ExecutionEngine (the ONLY code that submits)
-  dashboard/ alerting/ storage/ cli/         (scaffolded, later phases)
+  dashboard/ storage/ cli/                    (dashboard/ is an empty package; alerting/ holds outbox.py)
 config/risk_policy.yaml    HARD LIMITS — operator-only
 strategy_registry.yaml     strategy states and allocations
 research_ledger.jsonl      append-only experiment record

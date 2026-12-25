@@ -5,6 +5,12 @@ server exposed in the Claude session.
 **Method:** read-only tools were called against the real account. No write tool
 (`place_equity_order`, `cancel_equity_order`, `review_equity_order`) was called.
 
+> **Tool names (audit 2026-12-13).** The claude.ai connector's tool list, observed this session,
+> has `place_advanced_order` and `cancel_advanced_order` and none of the `place_equity_order` /
+> `place_option_order` / `place_crypto_order` names used below. Everything below was verified
+> 2026-09-01 to 09-03 and is NOT re-verified. The order-tool guard lists were extended to the
+> advanced-order names on 2026-12-13.
+
 Everything marked **VERIFIED** was observed in an actual response. Everything
 marked **DOCUMENTED** comes from the tool schema or an MCP resource but has not
 been exercised. Nothing here is assumed.

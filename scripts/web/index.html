@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="jv-token" content="__TOKEN__">
-<meta name="theme-color" content="#0b0f14">
+<meta name="theme-color" content="#0a0a0a">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -15,51 +15,62 @@
 <title>JARVIS</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/app.css?v=__V__">
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
 <header class="top">
   <button class="iconbtn only-mobile" id="navtoggle" aria-label="Menu">☰</button>
-  <div class="brand"><span class="logo">◆</span> JARVIS</div>
+  <div class="brand"><span class="logo">J</span> JARVIS</div>
   <form id="searchform" class="search" role="search">
-    <input id="search" placeholder="Search any ticker…  (e.g. NVDA)" autocomplete="off" spellcheck="false" aria-label="Search ticker">
+    <input id="search" placeholder="Search any ticker" autocomplete="off" spellcheck="false" aria-label="Search ticker">
   </form>
   <div class="status">
     <span id="mktpill" class="pill">—</span>
-    <span id="clock" class="mono muted"></span>
+    <span id="clock" class="muted small"></span>
     <span id="livedot" class="dot" title="Live connection"></span>
-    <button class="iconbtn" id="themetoggle" aria-label="Toggle theme">◐</button>
+    <button class="iconbtn" id="themetoggle" aria-label="Toggle theme"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
   </div>
 </header>
-<div class="tape" aria-label="Market ticker"><div class="tape-track" id="tape"></div></div>
+<div class="tape" aria-label="Market ticker" hidden><div class="tape-track" id="tape"></div></div>
 
 <div class="shell">
 <nav class="side" id="side">
-  <a data-view="overview" class="on"><i>▦</i><span>Overview</span></a>
-  <a data-view="markets"><i>◷</i><span>Markets</span></a>
-  <a data-view="news"><i>☰</i><span>News</span></a>
-  <a data-view="screener"><i>⌕</i><span>Screener</span></a>
-  <a data-view="chats"><i>✦</i><span>Chats</span></a>
+  <a data-view="overview" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>Overview</span></a>
+  <a data-view="markets"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/></svg><span>Markets</span></a>
+  <a data-view="news"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h13a2 2 0 0 1 2 2v12a2 2 0 0 0 2-2V9"/><path d="M4 5v12a2 2 0 0 0 2 2h13"/><path d="M8 9h7M8 13h7M8 17h4"/></svg><span>News</span></a>
+  <a data-view="screener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18M6 12h12M10 19h4"/></svg><span>Screener</span></a>
+  <a data-view="chats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg><span>Chats</span></a>
   <div class="navsep">Jarvis</div>
-  <a data-view="map"><i>◈</i><span>Map</span></a>
+  <a data-view="map"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="m6.6 7.2 3.8 3.6M13.6 10.8l3.8-3.6M13.6 13.2l3.8 3.6"/></svg><span>Map</span></a>
   <div class="navsep">Portfolios</div>
-  <a data-view="real"><i>$</i><span>Real money</span></a>
-  <a data-view="paper"><i>◎</i><span>Paper book</span></a>
+  <a data-view="real"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><path d="M16 15h2"/></svg><span>Real money</span></a>
+  <a data-view="paper"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span>Paper book</span></a>
   <div class="navsep">Research</div>
-  <a data-view="backtest"><i>↺</i><span>Backtest</span></a>
-  <a data-view="research"><i>✎</i><span>Research</span></a>
-  <a data-view="controls"><i>⚙</i><span>Controls</span></a>
-  <div class="credit">Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts™. Data: Webull, Alpaca, Massive, Finnhub, FMP, Alpha Vantage, Twelve Data, FRED.</div>
+  <a data-view="backtest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg><span>Backtest</span></a>
+  <a data-view="research"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/></svg><span>Research</span></a>
+  <a data-view="controls"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span>Controls</span></a>
+  <div class="credit">Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts™. Prices: Robinhood (read-only). Data: Alpaca, Massive, Finnhub, FMP, Alpha Vantage, Twelve Data, FRED.</div>
 </nav>
 
 <main id="main">
 <div id="offlinebar" class="verdict warn" hidden></div>
 <div id="healthbar" class="verdict warn" hidden></div>
+<div class="card" id="mapdetail" hidden></div>
 
 <!-- ============================== OVERVIEW -->
 <section class="view" id="v-overview">
+  <div class="pagehead"><div><h1 id="ovhello">Overview</h1><p id="ovsub">Your money, the paper book, and how JARVIS fits together.</p></div></div>
+  <div class="grid books">
+    <div class="card book" id="ovreal" data-go="real" tabindex="0" role="link" aria-label="Open Real money"></div>
+    <div class="card book" id="ovpaper" data-go="paper" tabindex="0" role="link" aria-label="Open Paper book"></div>
+  </div>
+
+  <div class="sechead"><div><h2>How JARVIS works</h2><p>Follow the arrows: data flows left to right into a decision, and the research loop feeds what it learns back in. Hover a part to trace it; click to open it.</p></div><a class="link" data-go="map">Open the full map →</a></div>
+  <div class="card flowcard"><div class="flowwrap"><div class="flow" id="ovflow"></div></div></div>
+
+  <div class="sechead"><div><h2>Markets</h2></div><a class="link" data-go="markets">More →</a></div>
   <div class="grid charts3" id="ovcharts"></div>
   <div class="grid kpis" id="ovkpis"></div>
   <div class="grid two">
@@ -114,34 +125,46 @@
 
 <!-- ============================== REAL MONEY -->
 <section class="view" id="v-real" hidden>
-  <div class="verdict" id="smaline" hidden></div>
+  <div class="card realhero">
+    <div class="rh-top">
+      <div>
+        <div class="rh-label">Total balance <span class="livetag" id="rlive"><i></i><span id="rlivetxt">connecting…</span></span></div>
+        <div class="rh-total" id="rtotal">—</div>
+        <div class="rh-sub" id="rsub"></div>
+      </div>
+      <div class="rh-controls"><div class="seg" id="pnlbroker"><button data-b="all" class="on">All</button><button data-b="robinhood">Robinhood</button><button data-b="fidelity">Fidelity</button></div></div>
+    </div>
+    <div class="rh-range"><span><span id="pnlval" hidden></span><span id="pnlchg"></span></span>
+      <div class="seg" id="pnlrange"><button data-r="1D">1D</button><button data-r="1W">1W</button><button data-r="1M" class="on">1M</button><button data-r="3M">3M</button><button data-r="YTD">YTD</button><button data-r="1Y">1Y</button><button data-r="ALL">ALL</button></div></div>
+    <div class="chart tall" id="pnlchart"></div>
+  </div>
+  <div id="rnotes"></div>
+  <div class="card" id="alloccard" hidden><div class="cardhead"><h3>Where your money is</h3><span class="muted small" id="allocmeta"></span></div>
+    <div class="alloc" id="allocbar"></div><div class="alloclegend" id="alloclegend"></div></div>
+  <div id="raccts" class="grid"></div>
+  <div class="grid two">
+    <div class="card"><div class="cardhead"><h3 id="pnlbarstitle">Daily P&amp;L</h3><span class="muted small" id="pnlstats"></span></div>
+      <div class="chart" id="pnlbars"></div>
+      <label class="small muted" style="display:inline-flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="pnlest"> Show an estimate before recording began</label>
+      <p class="note" id="pnlnote"></p></div>
+    <div class="card"><div class="cardhead"><h3>Market filter</h3><span class="muted small">SPY vs its 200-day average</span></div><div id="smaline" class="small" style="color:var(--ink-2);line-height:1.6" hidden></div></div>
+  </div>
   <div class="card" id="taxcard" hidden><div class="cardhead"><h3>Before you sell at a loss: wash-sale check</h3><span class="muted small" id="taxmeta"></span></div>
     <div id="tax"></div><p class="note" id="taxnote"></p></div>
-  <div class="card">
-    <div class="cardhead"><div><h3>My money</h3><div class="pnlhead"><span class="mono big" id="pnlval">—</span><span id="pnlchg" class="mono"></span></div></div>
-      <div class="seg" id="pnlbroker" style="margin-right:8px"><button data-b="all" class="on">Both</button><button data-b="robinhood">Robinhood</button><button data-b="fidelity">Fidelity</button></div><div class="seg" id="pnlrange"><button data-r="1D">1D</button><button data-r="1W">1W</button><button data-r="1M" class="on">1M</button><button data-r="3M">3M</button><button data-r="YTD">YTD</button><button data-r="1Y">1Y</button><button data-r="ALL">ALL</button></div></div>
-    <div class="chart tall" id="pnlchart"></div>
-    <div class="cardhead" style="margin-top:12px"><h3 id="pnlbarstitle">Daily P&amp;L</h3><span class="muted small" id="pnlstats"></span></div>
-    <div class="chart" id="pnlbars"></div>
-    <label class="small muted" style="display:inline-flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="pnlest"> Show estimate before recording began (assumes today's holdings — misleading for recent purchases)</label>
-    <p class="note" id="pnlnote"></p>
-  </div>
-  <div class="grid kpis" id="rkpis"></div>
-  <div id="rnotes"></div>
-  <div id="raccts"></div>
-  <p class="note">Read-only: this page cannot trade these accounts. Account numbers are masked. Fidelity quantities are as of your latest Positions download.</p>
+  <div class="grid kpis" id="rkpis" hidden></div>
+  <p class="note">Read-only: this page cannot trade these accounts. Prices are Robinhood's live quotes, including extended hours, refreshed every 5 seconds; holdings and cash every 30 seconds. Account numbers are masked. Fidelity quantities are as of your latest Positions download.</p>
 </section>
 
 <!-- ============================== PAPER -->
 <section class="view" id="v-paper" hidden>
   <div class="card">
     <div class="cardhead"><div><h3>Head to head</h3><div class="muted small" id="cmpsince"></div></div>
-      <div class="legend small"><span class="lg" style="--c:var(--accent)">APEX (value picks)</span><span class="lg" style="--c:var(--warn)">AI &amp; semis basket</span><span class="lg" style="--c:var(--muted)">SPY</span></div></div>
+      <div class="legend small"><span class="lg" style="--c:var(--accent)">Alert (enters on the alert)</span><span class="lg" style="--c:var(--warn)">Control (random slot)</span><span class="lg" style="--c:var(--muted)">SPY</span></div></div>
     <div class="grid kpis" id="cmpret"></div>
     <div class="chart" id="cmpchart"></div>
-    <p class="note">Both books use the same runner, sizing, stops, targets, time stops and risk limits; only the stock selection differs. All lines are 100 when the younger book started.</p>
+    <p class="note">Two Alpaca paper accounts ($10,000 each) in the catalyst timing experiment H-e993e7f5df. Same signals, same share counts, same stops and targets; only the entry time differs. All lines are 100 when the younger book started recording.</p>
   </div>
-  <div class="seg" id="psleeve" style="margin:4px 0 10px"><button data-s="apex" class="on">APEX book</button><button data-s="ai">AI &amp; semis book</button></div>
+  <div class="seg" id="psleeve" style="margin:4px 0 10px"><button data-s="alert" class="on">Alert book</button><button data-s="control">Control book</button></div>
   <div class="grid kpis" id="pkpis"></div>
   <div class="card"><div class="cardhead"><h3>Paper book vs SPY</h3><span class="muted small">both rebased to 100</span></div><div class="chart tall" id="pchart"></div></div>
   <div class="card"><div class="cardhead"><h3>What the APEX score is made of</h3><span class="muted small" id="pwhymeta"></span></div>
@@ -154,7 +177,7 @@
   <div class="card"><div class="cardhead"><h3>Positions</h3><span class="muted small" id="pmeta"></span></div><div class="tablewrap"><table class="t"><thead><tr><th>Symbol</th><th class="r">Shares</th><th class="r">Avg cost</th><th class="r">Price</th><th class="r">Today</th><th class="r">Value</th><th class="r">P&amp;L</th><th class="r">R</th><th>Stop → target</th></tr></thead><tbody id="ppos"></tbody></table></div></div>
   <div class="card"><div class="cardhead"><h3 id="pcardtitle">Scorecard — is APEX working?</h3></div><div id="pverdict" class="verdict"></div><div class="grid kpis" id="pcard"></div></div>
   <div class="card"><div class="cardhead"><h3>Open orders</h3></div><div id="porders"></div></div>
-  <p class="note" id="pnote">Simulated money in Webull's sandbox. H-ac7f073b6c found this rule did not beat random names historically; read the P&amp;L as a shadow record.</p>
+  <p class="note" id="pnote">Simulated money in an Alpaca paper account. Read the P&amp;L as a shadow record, not an edge.</p>
 </section>
 
 <!-- ============================== BACKTEST -->
@@ -175,11 +198,12 @@
 
 <!-- ============================== MAP -->
 <section class="view" id="v-map" hidden>
-  <div class="grid kpis" id="mapkpis"></div>
+  <div class="pagehead"><div><h1>How JARVIS works</h1><p>Every part of the system and what it hands to what. Data flows left to right into a decision; the research loop tests ideas and feeds what it learns back in. Hover to trace a part, click to open it.</p></div>
+    <div class="mapstats" id="mapkpis"></div></div>
   <div id="mapissues"></div>
   <div class="cardhead maptools">
-    <div class="seg big" id="mapfilter"><button data-f="all" class="on">All</button><button data-f="live">In use</button><button data-f="attention">Needs attention</button><button data-f="retired">Retired</button></div>
-    <span class="maptools-r"><input id="mapq" class="inp" placeholder="Find a wing or file" autocomplete="off"><button class="btn" id="mapcreate">＋ Create</button></span>
+    <div class="seg" id="mapfilter"><button data-f="all" class="on">All</button><button data-f="live">In use</button><button data-f="attention">Needs attention</button><button data-f="retired">Retired</button></div>
+    <span class="maptools-r"><input id="mapq" class="inp" placeholder="Find a wing or file" autocomplete="off"><button class="btn" id="mapcreate">+ Create</button></span>
   </div>
   <div class="card" id="mapnew" hidden>
     <div class="cardhead"><h3>Add to JARVIS</h3><button class="iconbtn" id="mapnewclose" aria-label="Close">✕</button></div>
@@ -191,13 +215,9 @@
     </div>
     <p class="note">JARVIS proposes a plan first and waits for your go-ahead. New code goes into the wing you pick, so nothing ends up orphaned.</p>
   </div>
-  <div class="card" id="mapdetail" hidden></div>
-  <div class="card"><div class="cardhead"><h3>How a stock moves through JARVIS</h3><span class="muted small" id="mapmeta"></span></div>
-    <div class="pipe" id="mappipe"></div>
-    <div class="maplegend small" id="maplegend"></div></div>
-  <div class="card"><div class="cardhead"><h3>Research track and platform</h3><span class="muted small">where edges are tested, and what keeps it all running</span></div>
-    <div id="mapside"></div></div>
-  <p class="note">Built from <span class="mono">jarvis_map.yaml</span>, checked against the code by <span class="mono">scripts/build_jarvis_map.py</span>. Every module belongs to exactly one wing; click a wing to work on it.</p>
+  <div class="card flowcard big"><div class="flowwrap"><div class="flow" id="mapflow"></div></div>
+    <div class="maplegend" id="maplegend"></div></div>
+  <p class="note">Built from <span class="mono">jarvis_map.yaml</span>, checked against the code by <span class="mono">scripts/build_jarvis_map.py</span> · <span id="mapmeta"></span>. Every module belongs to exactly one wing.</p>
 </section>
 
 <!-- ============================== RESEARCH -->
@@ -239,10 +259,15 @@
 
 <button id="chatbtn" class="fab">✦ Ask JARVIS</button>
 <aside id="chat" hidden>
-  <div class="chathead"><strong id="chattitle">✦ Ask JARVIS</strong><span><button id="chathistbtn" class="btn ghost small">History</button><button id="chatnew" class="btn ghost small">New</button><button id="chatwide" class="iconbtn" aria-label="Expand" title="Expand">⤢</button><button id="chatclose" class="iconbtn" aria-label="Close">✕</button></span></div>
+  <div id="chatgrip" role="separator" aria-orientation="vertical" aria-label="Resize the chat panel" title="Drag to resize · double-click to reset"></div>
+  <div class="chathead"><strong id="chattitle">✦ Ask JARVIS</strong><span><button id="chatagentsbtn" class="btn ghost small">Agents<b id="agentcount" class="acount" hidden></b></button><button id="chathistbtn" class="btn ghost small">History</button><button id="chatnew" class="btn ghost small">New</button><button id="paneswap" class="iconbtn only-mobile" aria-label="Switch agent" title="Switch agent" hidden>⇄</button><button id="chatwide" class="iconbtn" aria-label="Expand" title="Expand">⤢</button><button id="chatclose" class="iconbtn" aria-label="Close">✕</button></span></div>
+  <div id="chatagents" hidden>
+    <div class="agentsbar"><span id="agentsnote" class="muted small"></span><button id="agentbeside" class="btn ghost small">+ New agent beside</button></div>
+    <div id="agentlist"></div>
+  </div>
   <div id="chathist" hidden><input id="chathistq" class="inp" placeholder="Search chats" style="width:100%"><div id="chathistlist"></div></div>
-  <div id="chatlog"></div>
-  <form id="chatform"><textarea id="chatin" rows="2" placeholder="e.g. What's driving the market today?"></textarea><button class="btn" id="chatsend">Send</button></form>
+  <div id="panes"></div>
+  <div id="chatusage" title="Your Claude plan usage"></div>
 </aside>
 <div id="toast" hidden></div>
 <script src="/static/app.js?v=__V__"></script>

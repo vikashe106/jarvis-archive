@@ -56,9 +56,6 @@ def main(argv: list[str] | None = None) -> int:
     where.add_argument("--into-store", action="store_true",
                        help="write data/historical/daily itself (operator-approved only)")
     ap.add_argument("--bulk", action="store_true")
-    ap.add_argument("--wide", action="store_true",
-                    help="also every SEC-registered stock >= $3 and >= $1M/day "
-                         "(jarvis/storage/wide_universe.py), not just the liquid snapshot")
     ap.add_argument("--env-file", type=Path, default=None)
     ap.add_argument("--max-calls", type=int, default=15_000)
     ap.add_argument("--limit", type=int, default=None)
@@ -75,11 +72,6 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("refusing: staging must be outside the operational data folder")
 
     as_of, symbols = universe(data)
-    if args.wide:
-        from jarvis.storage.wide_universe import refresh_symbols
-
-        symbols = refresh_symbols(data, utc_now().date())
-        as_of += " + wide"
     if args.limit:
         symbols = symbols[: args.limit]
     now = utc_now()

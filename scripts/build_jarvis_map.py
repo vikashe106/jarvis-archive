@@ -180,6 +180,18 @@ def build(repo: Path = REPO, map_file: Path = MAP_FILE, today: dt.date | None = 
             if not (repo / doc).exists():
                 report.warnings.append(f"{wid}: doc not found: {doc}")
 
+    # `feeds` draws the arrows on the Map page: each must name a real wing.
+    for wing in wings:
+        feeds = wing.get("feeds") or []
+        if not isinstance(feeds, list):
+            report.errors.append(f"{wing.get('id', '?')}: 'feeds' must be a list of wing ids")
+            continue
+        for target in feeds:
+            if target not in seen_ids:
+                report.errors.append(f"{wing.get('id', '?')}: feeds unknown wing '{target}'")
+            elif target == wing.get("id"):
+                report.errors.append(f"{target}: feeds itself")
+
     for f, owners in sorted(owner.items()):
         if len(owners) > 1 and must_be_mapped(f):
             report.errors.append(f"{f}: in more than one wing ({', '.join(owners)})")

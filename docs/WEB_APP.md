@@ -17,7 +17,7 @@ Read this before changing anything.
 | `scripts/web_features.py` | Server features: chat runner, market/macro/sectors/news/symbol views, screener, backtests, Controls actions, research view, chat history. **Restart needed.** |
 | `jarvis/providers/free_stack.py` | Stacked FREE data tiers (Massive, FMP, Alpha Vantage, Twelve Data, Finnhub, Alpaca, FRED) with per-provider budgets, disk cache, fallback. |
 | `jarvis/apex/real_book.py` | Real-money reads: Robinhood (read-only MCP) and the Fidelity positions CSV. |
-| `scripts/run_paper_apex.py` | The paper-trading runner (Webull sandbox). `scripts/paper_snapshot.py` records history. |
+| `scripts/run_paper_apex.py` | The RETIRED Webull paper runner (kept as history). The current paper experiment runner is `scripts/run_paper_catalyst.py` (Alpaca). `scripts/paper_snapshot.py` records history. |
 | `docs/PAPER_TRADING.md` | Paper book design and history. `CLAUDE.md` is the project contract. |
 | `C:\Users\you\jarvis\data\` | Live data (paper state, logs, caches, research outputs). Not in git. |
 | `C:\Users\you\.claude\projects\C--Users-you\memory\MEMORY.md` | Long-term project memory: read it for background on the operator and the project. |
@@ -33,9 +33,112 @@ regime, movers, earnings, data usage · `/api/macro` FRED · `/api/sectors` ·
 `/api/news` holdings news · `/api/news/market` market-wide news ·
 `/api/bars?symbol=&range=1D|5D|1M|6M|1Y|5Y` · `/api/quotes?symbols=` ·
 `/api/symbol?symbol=` · `/api/research` · `/api/map` (every wing, from `jarvis_map.yaml`) · `/api/controls` · `/api/job/<id>` ·
-`/api/chats`, `/api/chats/<id>`.
-POST `/api/chat` (SSE stream) · `/api/backtest` · `/api/screen` ·
-`/api/action` · `/api/chats/delete`.
+`/api/chats`, `/api/chats/<id>` · `/api/agents` · `/api/agents/<id>?since=&turn=` ·
+`/api/chat/meta` (models offered, plan usage) · `/api/health` · `/api/tape` · `/api/tax` ·
+`/api/sma200` · `/api/compare` · `/api/apex/why` · `/api/real/history` (the last seven were found in
+`paper_live.py` on 2026-12-13, not described here before). POST `/api/terminal/open` likewise.
+POST `/api/agents/send` (`message`, `agent_id`, `session_id`, `model`) · `/api/agents/stop` · `/api/agents/dismiss` ·
+`/api/chat` (SSE stream, runs as an agent) · `/api/backtest` · `/api/screen` ·
+`/api/action` · `/api/chats/delete` · `/api/terminal/open` (opens a PowerShell
+window on the PC in the JARVIS folder; runs nothing).
+
+**Agents.** Ask JARVIS runs each conversation as an agent (`AgentManager` in
+`scripts/web_features.py`): its turns run on the PC in their own thread, so
+several can work at once and a reply keeps going with no page watching. At most
+`JARVIS_CHAT_MAX_AGENTS` (default 3) work at the same time, because each is a
+Claude Code process with its MCP servers on an 8 GB machine. Agents are kept in
+memory: a server restart stops running turns and clears the list; every finished
+turn is still saved in History. The panel shows up to two agents side by side
+(⇄ switches between them on a phone) and its left edge drags to resize.
+
+The composer works like Claude's (2026-12-13):
+
+- **Model.** The picker under each pane's input lists `CHAT_MODELS`; the choice
+  is sent as `--model` on that pane's next message ("Default" sends none, so
+  Claude Code's own default runs). Unknown ids are refused by `AgentManager.send`.
+  The pane head shows the model that actually answered (from the stream's `init`
+  event). The choice is kept per pane in `jv-panes`, and the last one picked is
+  the default for new panes (`jv-model`).
+- **Speed (2026-12-15).** Measured before: 5.8 s from Send to Claude starting,
+  7.1 s to the first word of "ok", because every message started a new Claude
+  Code process (about 4 s to boot and connect its MCP servers; the claude.ai
+  connectors add only about 0.5 s). Now `ChatRunner` keeps the process open
+  between messages (`--input-format stream-json`; messages go to its stdin), the
+  composer warms one up when it gets focus (`POST /api/agents/warm`; a new chat
+  adopts the spare), and the browser long-polls (`/api/agents/<id>?wait=15`) so
+  text shows as it streams, not every 700 ms. Measured after: first word in
+  about 1.6 s on a new chat, 1.3 s on a follow-up. Open processes close after
+  10 idle minutes, and at most 4 stay open (the least recently used idle one is
+  closed); a stop, or a new model or effort, starts a fresh one with `--resume`.
+  GPT (Codex) still starts per turn.
+- **Feel.** Your message and a shimmering "Thinking" show the moment you send;
+  text is revealed at an even pace with a caret while it streams; the log
+  follows the reply only while you are at the bottom; replies sit on the page
+  rather than in a box, as in Claude's app.
+- **Blocked connectors.** Besides the named order tools, `BLOCKED_TOOLS` blocks
+  two whole servers, `claude.ai Robinhood connector` and `claude.ai trayd`
+  (listed, signed out, 2026-12-15), so their tools stay out even after a
+  sign-in. A server-wide entry removes every tool of that server (checked
+  2026-12-15 with `mcp__jarvis`: 19 tools to 0).
+- **Effort.** A second picker beside the model sets how hard it thinks on the
+  next message: Default, Low, Medium, High, Extra high, Max (`CHAT_EFFORTS`;
+  anything else is refused). Claude gets `--effort`; GPT gets
+  `-c model_reasoning_effort=...` (Codex's own default for gpt-6.3-astra is
+  low, because the app runs Codex with `--ignore-user-config`). Kept per pane
+  and as the default for new panes (`jv-effort`). Higher effort is slower and
+  uses more of the plan.
+- **Plan usage.** The bar under the panes shows the 5-hour and weekly windows.
+  `UsageTracker` stores each `rate_limit_event` Claude Code reports into
+  `data/chat/usage.json` (and uses `~/.claude/jarvis-usage-5h.json` from the
+  terminal status line when that is newer); a window past its reset time shows
+  0%. The meters are read-only. Seen 2026-12-13: Claude Code's event gave
+  the window and reset time but no `utilization` while well under the limit, so
+  the 5-hour figure usually comes from the status line and the weekly meter
+  stays "—" until Claude Code reports a figure.
+- **Suggested reply.** `SYSTEM_PROMPT` asks for a last line `SUGGEST: <text>`.
+  `split_suggestion` removes it before the reply is saved, and the app offers it
+  as a chip above the input: Tab, or a tap on the chip, puts it in the box (Tab
+  also completes it when what is typed is its start). It is never sent on its own.
+- **Dictation.** The mic uses the browser's Web Speech API, so it needs a secure
+  context (the Tailscale https address, or 127.0.0.1). Chrome and Edge send the
+  audio to Google or Microsoft to transcribe; nothing goes through JARVIS. Where
+  speech recognition is missing or the mic is blocked, a toast says so.
+- **Commands for the operator.** Code blocks get a Copy button; shell blocks
+  (`powershell`, `cmd`, `bash`...) also get Open PowerShell, which copies the
+  command and opens a PowerShell window on the PC (`open_terminal`: a fixed
+  program, at most one window per 5 seconds). Nothing is ever run for the
+  operator; they paste it. `SYSTEM_PROMPT` asks for one command per block.
+
+**Claude and GPT (2026-12-14).** The picker has two groups: Claude (Claude Code)
+and GPT (`CodexRunner`: OpenAI Codex on the operator's ChatGPT Plus sign-in).
+GPT-6.3-Astra and GPT-6.2-Sol are offered; Fable is not (no credits).
+
+- **Which Codex.** `codex_executable()` picks the newest `codex.exe` under
+  `%LOCALAPPDATA%\OpenAI\Codex\bin\*\` (the desktop app's engine). The `codex`
+  on PATH is older (0.153.4) and the ChatGPT account refuses gpt-6.3-astra there.
+- **Sandbox.** `codex exec --json` with `--ignore-user-config --disable apps`:
+  the operator's Codex add-ons (computer use, browser control) and ChatGPT apps
+  (Gmail, finances, credit score) are off. `workspace-write`: GPT edits the app
+  worktree, writes under `C:\Users\you\jarvis\data`, runs tests and uses the
+  network; everything else is read-only. Codex keeps `.git` read-only, so GPT
+  cannot commit: it lists its changes and the operator, or a Claude agent asked
+  to review the diff, commits. It does not restart the app; it gives the command.
+  It has JARVIS's read-only research tools (`jarvis/mcp_server.py`) and no broker
+  connector (invariant 4). `GIT_CONFIG_*` marks repositories safe for the run,
+  because the sandbox's Windows user differs from the owner.
+- **Rules.** Codex has no system-prompt flag, so `SYSTEM_PROMPT` plus `CODEX_NOTE`
+  open the first message of each Codex thread (`AGENTS.md` is read as well).
+- **One chat, both models.** A chat keeps each provider's own session in
+  `threads` (saved in its History file). Switching the picker to the other family
+  starts that model's session with the saved conversation as text
+  (`AgentManager._handoff`, newest 16,000 characters; tool output is not included,
+  so it is told to re-read files); switching back resumes the first session.
+  Every saved reply records the model that wrote it, shown above the reply.
+- **Usage.** The bar shows both plans. GPT's 5-hour and weekly windows are read
+  after each Codex turn from that thread's log in `~/.codex/sessions`
+  (`rate_limits.primary` / `secondary`).
+- **History** skips any file in `data/chat` that is not a chat (`usage.json`
+  shares the folder; before 2026-12-14 it broke the History list).
 
 ## How to make a change (follow every time)
 
@@ -88,6 +191,9 @@ POST `/api/chat` (SSE stream) · `/api/backtest` · `/api/screen` ·
   `C:\Users\you\jarvis\.venv\Scripts\python.exe scripts\release.py` has run
   the full test suite on a clean, committed tree and moved the pin. Tell the
   operator when a change needs a release; do not release risk changes silently.
+- Checked 2026-12-13: the live pin (016b421, released 2026-09-27) is 75 commits behind dev. The
+  enabled `JARVIS paper catalyst` task runs from `C:\Users\you\jarvis` (the main checkout), not
+  from the pin, so the "trading tasks run from jarvis-live" rule above does not describe it.
 - `scripts\release.py --status` shows what is live and how far behind it is.
   data/paper/release.json records the live commit, time, interpreter and the
   risk-policy hash.

@@ -48,6 +48,11 @@ WRITE_TOOLS = frozenset(
         "cancel_crypto_order",
         "exercise_option",
         "cancel_option_exercise",
+        # Advanced (multi-leg / conditional) orders: present on the connector's tool
+        # list as observed 2026-12-13 and missing from this set until then.
+        "place_advanced_order",
+        "cancel_advanced_order",
+        "decline_trade_approval",
         "create_watchlist",
         "update_watchlist",
         "add_to_watchlist",

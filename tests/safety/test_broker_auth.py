@@ -259,6 +259,8 @@ def test_order_placement_is_in_the_write_set() -> None:
     """The specific tool that spends money must be gated."""
     assert "place_equity_order" in WRITE_TOOLS
     assert "cancel_equity_order" in WRITE_TOOLS
+    assert "place_advanced_order" in WRITE_TOOLS
+    assert "cancel_advanced_order" in WRITE_TOOLS
 
 
 def test_write_gate_defaults_to_read_only(oauth) -> None:

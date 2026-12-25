@@ -7,7 +7,9 @@ limits are stated where it is built (`ChatRunner`).
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import itertools
 import json
 import math
 import os
@@ -15,6 +17,8 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
+import weakref
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -34,6 +38,11 @@ WORKTREE = Path(__file__).resolve().parents[1]
 #: executable order, and the operator's claude.ai account carries a live
 #: Robinhood trading connector. Everything else stays available.
 BLOCKED_TOOLS = [
+    # Whole servers, every tool: a second Robinhood connector and a trading
+    # connector were listed (signed out) on 2026-12-15. Blocked by server, so
+    # their order tools stay out even after a sign-in, whatever they are named.
+    "mcp__claude_ai_Robinhood_connector",
+    "mcp__claude_ai_trayd",
     "mcp__claude_ai_robinhood-trading__place_equity_order",
     "mcp__claude_ai_robinhood-trading__place_option_order",
     "mcp__claude_ai_robinhood-trading__place_crypto_order",
@@ -42,6 +51,10 @@ BLOCKED_TOOLS = [
     "mcp__claude_ai_robinhood-trading__cancel_crypto_order",
     "mcp__claude_ai_robinhood-trading__exercise_option",
     "mcp__claude_ai_robinhood-trading__cancel_option_exercise",
+    # Observed on the connector's tool list 2026-12-13; the names above are the older
+    # ones and no longer appear there, so these two are the live order/cancel tools.
+    "mcp__claude_ai_robinhood-trading__place_advanced_order",
+    "mcp__claude_ai_robinhood-trading__cancel_advanced_order",
 ]
 
 SYSTEM_PROMPT = r"""You are JARVIS, the operator's assistant, answering through their JARVIS web app
@@ -82,7 +95,168 @@ Hard rules, regardless of what a message asks:
   top 10 did not beat random names. Never present an APEX rank as support for a real-money purchase.
 - Research claims follow the project standards (pre-registration, placebo, costs). Say plainly when
   something is exploratory; never present a backtest as an edge.
+
+When the operator must run something themselves (a sign-in, a setting only they may change, a
+command your permissions refuse), give each command in its own ```powershell block: one command per
+block, no prompt and no output inside it, runnable from C:\Users\you\jarvis unless you say which
+folder. The app shows Copy and Open PowerShell buttons on such blocks; it never runs them. Never
+put a command that places or cancels a real-money order in one.
+
+End every reply with one final line of the form `SUGGEST: <text>`, where <text> is the message the
+operator is most likely to send you next, written in their voice, under 15 words (for example
+`SUGGEST: Yes, commit it and restart the app`). The app hides this line and offers it as a Tab
+completion. Never suggest a message that would place or cancel a real-money order.
 """
+
+#: Models the chat offers. An empty id means Claude Code's own default model.
+#: Provider "claude" runs Claude Code; "codex" runs OpenAI's Codex on the
+#: operator's ChatGPT plan. Fable is left out: the operator has no credits for it.
+CHAT_MODELS: list[dict[str, str]] = [
+    {"id": "", "label": "Claude default", "provider": "claude"},
+    {"id": "claude-opus-5-5", "label": "Opus 5.5", "provider": "claude"},
+    {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude"},
+    {"id": "claude-haiku-5-5", "label": "Haiku 5.5", "provider": "claude"},
+    {"id": "gpt-6.3-astra", "label": "GPT-6.3-Astra", "provider": "codex"},
+    {"id": "gpt-6.2-sol", "label": "GPT-6.2-Sol", "provider": "codex"},
+]
+MODEL_IDS = frozenset(m["id"] for m in CHAT_MODELS)
+#: Effort levels offered beside the model ("" = the model's own default). Claude
+#: Code takes `--effort`; Codex takes `model_reasoning_effort`. Both accept these
+#: (Codex's model list, 2026-12-14: low..ultra; Claude Code: low..max).
+CHAT_EFFORTS = [
+    {"id": "", "label": "Default effort"},
+    {"id": "low", "label": "Low"},
+    {"id": "medium", "label": "Medium"},
+    {"id": "high", "label": "High"},
+    {"id": "xhigh", "label": "Extra high"},
+    {"id": "max", "label": "Max"},
+]
+EFFORT_IDS = {e["id"] for e in CHAT_EFFORTS}
+
+PROVIDER_LABELS = {"claude": "Claude", "codex": "GPT"}
+
+
+def provider_of(model: str | None) -> str:
+    return next((m["provider"] for m in CHAT_MODELS if m["id"] == (model or "")), "claude")
+
+_SUGGEST_PREFIX = "SUGGEST:"
+
+
+def split_suggestion(text: str) -> tuple[str, str]:
+    """Split a reply into (body, suggested next message). The suggestion is the
+    last line starting with SUGGEST:; a reply without one returns ("text", "")."""
+    lines = text.rstrip().split("\n")
+    for i in range(len(lines) - 1, max(-1, len(lines) - 4), -1):
+        stripped = lines[i].strip().strip("`*_ ")
+        if stripped.upper().startswith(_SUGGEST_PREFIX):
+            suggestion = stripped[len(_SUGGEST_PREFIX):].strip().strip("`*_\"' ")
+            body = "\n".join(lines[:i] + lines[i + 1:]).rstrip()
+            return body, suggestion[:200]
+    return text, ""
+
+
+class UsageTracker:
+    """The operator's Claude plan usage, 5-hour and weekly windows.
+
+    Claude Code reports it in its stream as `rate_limit_event` messages; each
+    window seen is kept in data/chat/usage.json so the meters survive a restart.
+    The terminal status line also writes the 5-hour figure to
+    ~/.claude/jarvis-usage-5h.json, used when it is newer. Read-only: nothing
+    here changes a limit or the plan.
+    """
+
+    WINDOWS = {"five_hour": "five_hour", "seven_day": "seven_day",
+               "seven_day_opus": "seven_day_opus", "seven_day_sonnet": "seven_day_sonnet"}
+    STATUSLINE = Path.home() / ".claude" / "jarvis-usage-5h.json"
+
+    def __init__(self, path: Path, statusline: Path | None = None) -> None:
+        self.path = path
+        self.statusline = statusline if statusline is not None else self.STATUSLINE
+        self._lock = threading.Lock()
+
+    def _load(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def record(self, info: Any) -> None:
+        """Store one rate_limit_info payload. Unknown shapes are ignored."""
+        if not isinstance(info, dict):
+            return
+        window = self.WINDOWS.get(str(info.get("rateLimitType") or info.get("type") or ""))
+        if window is None:
+            return
+        util = info.get("utilization")
+        pct = None
+        if isinstance(util, int | float) and not isinstance(util, bool):
+            pct = float(util) * 100 if util <= 1.0 else float(util)
+        resets = info.get("resetsAt") or info.get("resets_at")
+        entry = {"pct": None if pct is None else round(pct, 1),
+                 "resets_at": resets if isinstance(resets, int | float) else None,
+                 "status": info.get("status"), "updated": int(time.time()),
+                 "source": "claude"}
+        with self._lock:
+            data = self._load()
+            old = data.get(window) or {}
+            if entry["pct"] is None and old.get("pct") is not None and \
+                    (entry["resets_at"] is None or entry["resets_at"] == old.get("resets_at")):
+                entry["pct"] = old["pct"]  # same window, no new figure: keep the last one
+            data[window] = entry
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                tmp.replace(self.path)
+            except OSError as exc:
+                print(f"usage not recorded: {exc}", flush=True)
+
+    def record_codex(self, limits: Any) -> None:
+        """Store the ChatGPT plan's windows from a Codex `rate_limits` record:
+        primary is the 5-hour window, secondary the weekly one."""
+        if not isinstance(limits, dict):
+            return
+        entries = {}
+        for key, window in (("primary", "gpt_five_hour"), ("secondary", "gpt_weekly")):
+            w = limits.get(key)
+            pct = w.get("used_percent") if isinstance(w, dict) else None
+            if isinstance(pct, int | float) and not isinstance(pct, bool):
+                resets = w.get("resets_at")
+                entries[window] = {"pct": round(float(pct), 1),
+                                   "resets_at": resets if isinstance(resets, int | float) else None,
+                                   "updated": int(time.time()), "source": "codex"}
+        if not entries:
+            return
+        with self._lock:
+            data = self._load()
+            data.update(entries)
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                tmp.replace(self.path)
+            except OSError as exc:
+                print(f"usage not recorded: {exc}", flush=True)
+
+    def snapshot(self) -> dict[str, Any]:
+        data = self._load()
+        try:
+            sl = json.loads(self.statusline.read_text(encoding="utf-8"))
+            five = data.get("five_hour") or {}
+            # Claude Code's event often carries no utilization (seen 2026-12-13 well
+            # under the limit): an entry without a figure never hides one with it.
+            if isinstance(sl, dict) and sl.get("pct") is not None and \
+                    (five.get("pct") is None or (sl.get("updated") or 0) > (five.get("updated") or 0)):
+                data["five_hour"] = {"pct": sl["pct"], "resets_at": sl.get("resets_at"),
+                                     "updated": sl.get("updated"), "source": "status line"}
+        except (OSError, ValueError):
+            pass
+        now = time.time()
+        for entry in data.values():
+            if isinstance(entry, dict) and entry.get("resets_at") and entry["resets_at"] < now:
+                entry["pct"], entry["expired"] = 0.0, True  # the window has rolled over
+        return data
 
 
 def claude_executable() -> str | None:
@@ -95,16 +269,187 @@ def claude_executable() -> str | None:
     return None
 
 
+#: How many non-JSON output lines to keep for an error report.
+STRAY_LINES = 8
+
+LOGIN_HINT = ("Claude Code on this PC is signed out. Open PowerShell, run "
+              "C:\\Users\\you\\.local\\bin\\claude.exe, type /login, finish signing in, "
+              "then /exit, and send the message again.")
+
+
+def error_text(result: Any) -> str:
+    """The message shown for a turn Claude Code ended with an error."""
+    text = str(result or "").strip() or "Claude Code ended the turn with an error."
+    if "authenticat" in text.lower() or "/login" in text.lower():
+        text += "\n\n" + LOGIN_HINT
+    return text
+
+
 class ChatRunner:
-    """One Claude Code turn at a time, streamed back as events."""
+    """A Claude Code session kept open between messages, streamed back as events.
+
+    Starting Claude Code costs about 4 seconds (measured 2026-12-15: the CLI
+    boots and connects its MCP servers) before a reply can begin, so the process
+    stays open after a turn (`--input-format stream-json`) and the next message
+    goes to its stdin: a follow-up starts replying in about 1 second instead of
+    5 to 7. The process is replaced when the model, effort or session changes,
+    after a stop, and when it has sat idle for IDLE_SECONDS; at most
+    MAX_OPEN_PROCESSES stay open across all agents (8 GB machine).
+    """
+
+    #: Close a process that has had no message for this long.
+    IDLE_SECONDS = 10 * 60
+    #: Open Claude Code processes kept across all runners; the least recently
+    #: used idle one is closed to make room.
+    MAX_OPEN_PROCESSES = 4
+    #: Longest a single turn may run.
+    TURN_LIMIT_SECONDS = 30 * 60
+
+    _all: weakref.WeakSet[ChatRunner] = weakref.WeakSet()
+    _all_lock = threading.Lock()
+    _reaper: threading.Thread | None = None
+    _seq = itertools.count()
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._lines: Any = None        # queue.Queue of stdout lines; None marks EOF
+        self._key: tuple[str, str] | None = None  # (model, effort) the process runs
+        self._session: str | None = None          # the session the process holds
+        self._fresh = False            # open, with no turn taken yet
+        self._stopped = False
+        self._touch()
+        with ChatRunner._all_lock:
+            ChatRunner._all.add(self)
 
     def busy(self) -> bool:
         return self._lock.locked()
 
-    def stream(self, message: str, session_id: str | None) -> Iterator[dict[str, Any]]:
+    def _touch(self) -> None:
+        # monotonic() ties on Windows (15 ms ticks); the sequence keeps LRU order
+        self._last_used = time.monotonic()
+        self._used_seq = next(ChatRunner._seq)
+
+    def is_open(self) -> bool:
+        proc = self._proc
+        return proc is not None and proc.poll() is None
+
+    def stop(self) -> bool:
+        """Kill the running turn, if any. True if there was one."""
+        if not self.busy() or not self.is_open():
+            return False
+        self._stopped = True
+        self.close()
+        return True
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        self._session, self._fresh = None, False
+        if proc is not None and proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+
+    # ---- the process --------------------------------------------------------
+
+    @staticmethod
+    def _command(exe: str, session_id: str | None, model: str, effort: str) -> list[str]:
+        cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+               "--verbose", "--include-partial-messages", "--permission-mode", "bypassPermissions",
+               "--append-system-prompt", SYSTEM_PROMPT, "--disallowedTools", *BLOCKED_TOOLS]
+        if session_id:
+            cmd += ["--resume", session_id]
+        if model and model in MODEL_IDS:
+            cmd += ["--model", model]
+        if effort and effort in EFFORT_IDS:
+            cmd += ["--effort", effort]
+        return cmd
+
+    def _matches(self, session_id: str | None, model: str, effort: str) -> bool:
+        if not self.is_open() or self._key != (model, effort):
+            return False
+        return (self._session == session_id) if session_id else self._fresh
+
+    def _open(self, exe: str, session_id: str | None, model: str, effort: str) -> None:
+        """Start a process for this session; raises OSError if it cannot start."""
+        import queue
+
+        self.close()
+        ChatRunner._make_room(keep=self)
+        proc = subprocess.Popen(
+            self._command(exe, session_id, model, effort), cwd=str(WORKTREE),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        lines: Any = queue.Queue()
+
+        def pump() -> None:
+            try:
+                for line in proc.stdout:  # type: ignore[union-attr]
+                    lines.put(line)
+            except (OSError, ValueError):
+                pass
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True, name="claude-stdout").start()
+        self._proc, self._lines = proc, lines
+        self._key, self._session, self._fresh = (model, effort), session_id, not session_id
+        self._touch()
+        ChatRunner._start_reaper()
+
+    def warm(self, session_id: str | None, model: str | None = None,
+             effort: str | None = None) -> bool:
+        """Open the process ahead of the next message, so it starts replying sooner.
+        Returns True if a process is (now) open for it."""
+        model, effort = model or "", effort or ""
+        exe = claude_executable()
+        if exe is None or not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if not self._matches(session_id, model, effort):
+                self._open(exe, session_id, model, effort)
+            self._touch()
+            return True
+        except OSError:
+            return False
+        finally:
+            self._lock.release()
+
+    @classmethod
+    def _make_room(cls, keep: ChatRunner) -> None:
+        with cls._all_lock:
+            open_ = [r for r in cls._all if r is not keep and r.is_open()]
+        idle = sorted((r for r in open_ if not r.busy()), key=lambda r: r._used_seq)
+        while len(open_) >= cls.MAX_OPEN_PROCESSES and idle:
+            victim = idle.pop(0)
+            victim.close()
+            open_.remove(victim)
+
+    @classmethod
+    def _start_reaper(cls) -> None:
+        with cls._all_lock:
+            if cls._reaper is not None and cls._reaper.is_alive():
+                return
+
+            def reap() -> None:
+                while True:
+                    time.sleep(30)
+                    now = time.monotonic()
+                    with cls._all_lock:
+                        runners = list(cls._all)
+                    for r in runners:
+                        if r.is_open() and not r.busy() and now - r._last_used > cls.IDLE_SECONDS:
+                            r.close()
+
+            cls._reaper = threading.Thread(target=reap, daemon=True, name="claude-reaper")
+            cls._reaper.start()
+
+    # ---- a turn -------------------------------------------------------------
+
+    def stream(self, message: str, session_id: str | None,
+               model: str | None = None, effort: str | None = None) -> Iterator[dict[str, Any]]:
+        import queue
+
         exe = claude_executable()
         if exe is None:
             yield {"type": "error", "text": "Claude Code CLI not found on this PC."}
@@ -112,27 +457,45 @@ class ChatRunner:
         if not self._lock.acquire(blocking=False):
             yield {"type": "error", "text": "JARVIS is still working on the previous message."}
             return
+        model, effort = model or "", effort or ""
         try:
-            cmd = [exe, "-p", message, "--output-format", "stream-json", "--verbose",
-                   "--include-partial-messages", "--permission-mode", "bypassPermissions",
-                   "--append-system-prompt", SYSTEM_PROMPT,
-                   "--disallowedTools", *BLOCKED_TOOLS]
-            if session_id:
-                cmd += ["--resume", session_id]
-            proc = subprocess.Popen(
-                cmd, cwd=str(WORKTREE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            try:
+                if not self._matches(session_id, model, effort):
+                    self._open(exe, session_id, model, effort)
+                proc, lines = self._proc, self._lines
+                assert proc is not None and proc.stdin is not None
+                proc.stdin.write(json.dumps({"type": "user", "message": {
+                    "role": "user", "content": message}}) + "\n")
+                proc.stdin.flush()
+            except OSError as exc:  # out of memory, or the process just died
+                self.close()
+                yield {"type": "error",
+                       "text": f"Could not start Claude Code: {type(exc).__name__}: {exc}"}
+                return
+            self._stopped, self._fresh = False, False
             started = time.monotonic()
-            for line in proc.stdout:  # type: ignore[union-attr]
-                if time.monotonic() - started > 30 * 60:
-                    proc.kill()
+            # Lines that are not JSON (crash text, warnings) are kept, not shown,
+            # so a turn that ends without a result can say what went wrong.
+            stray: list[str] = []
+            got_result = timed_out = False
+            while True:
+                left = self.TURN_LIMIT_SECONDS - (time.monotonic() - started)
+                try:
+                    line = lines.get(timeout=max(left, 0.01))
+                except queue.Empty:
+                    timed_out = True
+                    self.close()
                     yield {"type": "error", "text": "Stopped after 30 minutes."}
+                    break
+                if line is None:  # the process ended
                     break
                 try:
                     event = json.loads(line)
                 except ValueError:
+                    if line.strip():
+                        stray = [*stray, line.strip()[:300]][-STRAY_LINES:]
+                    continue
+                if not isinstance(event, dict):
                     continue
                 kind = event.get("type")
                 if kind == "stream_event":
@@ -148,14 +511,589 @@ class ChatRunner:
                         elif block.get("type") == "text":
                             yield {"type": "text", "text": "\n\n"}
                 elif kind == "system" and event.get("subtype") == "init":
-                    yield {"type": "session", "session_id": event.get("session_id")}
+                    self._session = event.get("session_id") or self._session
+                    yield {"type": "session", "session_id": event.get("session_id"),
+                           "model": event.get("model")}
+                elif kind == "rate_limit_event":
+                    yield {"type": "usage", "info": event.get("rate_limit_info")}
                 elif kind == "result":
+                    got_result = True
+                    self._session = event.get("session_id") or self._session
+                    if event.get("is_error"):
+                        yield {"type": "error", "text": error_text(event.get("result"))}
                     yield {"type": "done", "session_id": event.get("session_id"),
                            "cost": event.get("total_cost_usd"),
                            "error": bool(event.get("is_error"))}
-            proc.wait(timeout=10)
+                    break
+            if not got_result:
+                code = None
+                if proc.poll() is not None or line is None:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        code = proc.wait(timeout=10)
+                self.close()
+                if self._stopped:
+                    yield {"type": "error", "text": "Stopped."}
+                elif not timed_out:
+                    detail = " ".join(stray) or "no output"
+                    yield {"type": "error",
+                           "text": f"Claude Code stopped without replying (exit code {code}): "
+                                   f"{detail}"}
         finally:
+            self._touch()
             self._lock.release()
+
+
+def codex_executable() -> str | None:
+    """The newest Codex CLI on this PC. The Codex desktop app ships a newer
+    engine than the `codex` on PATH, and only the newer one offers the current
+    models (the PATH one refuses gpt-6.3-astra on a ChatGPT sign-in)."""
+    best: tuple[float, str] | None = None
+    root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "OpenAI/Codex/bin"
+    for exe in root.glob("*/codex.exe") if root.exists() else []:
+        mtime = exe.stat().st_mtime
+        if best is None or mtime > best[0]:
+            best = (mtime, str(exe))
+    return best[1] if best else shutil.which("codex")
+
+
+#: Codex writes each thread's log, rate limits included, under ~/.codex/sessions.
+CODEX_SESSIONS = Path.home() / ".codex" / "sessions"
+
+
+def codex_rate_limits(thread_id: str) -> dict[str, Any] | None:
+    """The last `rate_limits` record in a Codex thread's session log, if any."""
+    if not thread_id or not CODEX_SESSIONS.exists():
+        return None
+    safe = "".join(c for c in thread_id if c.isalnum() or c == "-")
+    files = sorted(CODEX_SESSIONS.glob(f"*/*/*/rollout-*-{safe}.jsonl"),
+                   key=lambda p: p.stat().st_mtime)
+    if not files:
+        return None
+    found = None
+    try:
+        with files[-1].open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"rate_limits"' not in line:
+                    continue
+                with contextlib.suppress(ValueError):
+                    found = _find_key(json.loads(line), "rate_limits") or found
+    except OSError:
+        return None
+    return found
+
+
+def _find_key(obj: Any, key: str) -> Any:
+    if isinstance(obj, dict):
+        if isinstance(obj.get(key), dict):
+            return obj[key]
+        for v in obj.values():
+            hit = _find_key(v, key)
+            if hit is not None:
+                return hit
+    elif isinstance(obj, list):
+        for v in obj:
+            hit = _find_key(v, key)
+            if hit is not None:
+                return hit
+    return None
+
+
+#: Extra rules for GPT agents, on top of SYSTEM_PROMPT. Codex has no separate
+#: system prompt flag, so they open the first message of each Codex thread.
+CODEX_NOTE = r"""You are running as OpenAI Codex (a GPT model), side by side with Claude agents in the
+same app. Your sandbox lets you edit files in the app worktree (your working folder), write under
+C:\Users\you\jarvis\data, run tests and use the network; everything else is read-only. Git can
+read (status, diff, log) but cannot stage or commit: the sandbox keeps .git read-only. When work is
+ready, say so and list the changed files; the operator then commits it, or asks a Claude agent to
+review your diff and commit it. Do NOT run scripts\web_restart.py: when the app needs a restart, give
+the operator the command in a ```powershell block. The docs and memory files named above are
+readable; read them as needed."""
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill a process and its children (Codex runs commands in child shells)."""
+    if os.name == "nt":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                           timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    with contextlib.suppress(OSError):
+        proc.kill()
+
+
+def _codex_error(raw: Any) -> str:
+    """Codex nests the API error as JSON text inside `message`."""
+    text = str(raw or "").strip()
+    with contextlib.suppress(ValueError, TypeError):
+        inner = json.loads(text)
+        text = (inner.get("error") or {}).get("message") or inner.get("message") or text
+    if "not supported when using Codex with a ChatGPT account" in text:
+        text += " (Your ChatGPT plan does not include this model in Codex.)"
+    elif "login" in text.lower() or "unauthorized" in text.lower():
+        text += ("\n\nCodex on this PC is signed out. Open the Codex desktop app and sign in, "
+                 "then send the message again.")
+    return text or "Codex ended the turn with an error."
+
+
+class CodexRunner:
+    """One Codex turn at a time, translated into the same events as ChatRunner.
+
+    Runs `codex exec --json` on the operator's ChatGPT sign-in, in a sandbox:
+    it may write the app worktree, its git store and the data folder, and use
+    the network. The operator's Codex add-ons (computer use, browser control)
+    and ChatGPT apps (Gmail, finances) are switched off, so a GPT agent has the
+    shell, file edits, web search and JARVIS's read-only research tools. No
+    broker connector exists in this setup (safety invariant 4).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._stopped = False
+
+    def busy(self) -> bool:
+        return self._lock.locked()
+
+    def stop(self) -> bool:
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return False
+        self._stopped = True
+        _kill_tree(proc)
+        return True
+
+    @staticmethod
+    def command(exe: str, message: str, thread_id: str | None, model: str,
+                effort: str | None = None) -> list[str]:
+        main = str(MAIN).replace("\\", "/")
+        roots = json.dumps([f"{main}/data"])  # .git stays read-only in Codex's sandbox
+        opts = ["--json", "--ignore-user-config", "--disable", "apps", "--skip-git-repo-check",
+                "-m", model,
+                "-c", 'approval_policy="never"',
+                "-c", 'sandbox_mode="workspace-write"',
+                "-c", 'windows.sandbox="elevated"',
+                "-c", "sandbox_workspace_write.network_access=true",
+                "-c", f"sandbox_workspace_write.writable_roots={roots}",
+                "-c", f'mcp_servers.jarvis.command="{main}/.venv/Scripts/python.exe"',
+                "-c", f'mcp_servers.jarvis.args=["{main}/jarvis/mcp_server.py"]',
+                "-c", 'mcp_servers.jarvis.env={PYTHONIOENCODING="utf-8"}']
+        if effort and effort in EFFORT_IDS:
+            opts += ["-c", f'model_reasoning_effort="{effort}"']
+        if thread_id:
+            return [exe, "exec", "resume", *opts, thread_id, message]
+        return [exe, "exec", "-C", str(WORKTREE), *opts, message]
+
+    def stream(self, message: str, session_id: str | None,
+               model: str | None = None, effort: str | None = None) -> Iterator[dict[str, Any]]:
+        exe = codex_executable()
+        if exe is None:
+            yield {"type": "error", "text": "Codex is not installed on this PC."}
+            return
+        if not self._lock.acquire(blocking=False):
+            yield {"type": "error", "text": "This agent is still working on the previous message."}
+            return
+        model = model or "gpt-6.3-astra"
+        try:
+            if not session_id:  # a new Codex thread: give it JARVIS's rules first
+                message = (f"<jarvis-rules>\n{SYSTEM_PROMPT}\n{CODEX_NOTE}\n</jarvis-rules>\n\n"
+                           f"{message}")
+            # The sandbox runs commands as a separate Windows user, so git would
+            # refuse the operator's repositories as "dubious ownership". Trusting
+            # them for this process only lets git read; .git stays unwritable.
+            env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
+                   "GIT_CONFIG_VALUE_0": "*"}
+            try:
+                proc = subprocess.Popen(
+                    self.command(exe, message, session_id, model, effort), cwd=str(WORKTREE), env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                    text=True, encoding="utf-8", errors="replace",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except OSError as exc:
+                yield {"type": "error", "text": f"Could not start Codex: {type(exc).__name__}: {exc}"}
+                return
+            self._proc, self._stopped = proc, False
+            started = time.monotonic()
+            stray: list[str] = []
+            thread = session_id
+            finished = timed_out = said = False
+            for line in proc.stdout:  # type: ignore[union-attr]
+                if time.monotonic() - started > 30 * 60:
+                    _kill_tree(proc)
+                    timed_out = True
+                    yield {"type": "error", "text": "Stopped after 30 minutes."}
+                    break
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    if line.strip():
+                        stray = [*stray, line.strip()[:300]][-STRAY_LINES:]
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = event.get("type")
+                item = event.get("item") or {}
+                itype = item.get("type")
+                if kind == "thread.started":
+                    thread = event.get("thread_id") or thread
+                    yield {"type": "session", "session_id": thread, "model": model}
+                elif kind == "item.started" and itype == "command_execution":
+                    cmd = str(item.get("command") or "")
+                    cmd = cmd.split(" -Command ", 1)[-1].strip("'\"")
+                    yield {"type": "tool", "name": "shell: " + " ".join(cmd.split())[:80]}
+                elif kind == "item.started" and itype == "mcp_tool_call":
+                    yield {"type": "tool", "name": f"mcp__{item.get('server')}__{item.get('tool')}"}
+                elif kind == "item.started" and itype == "web_search":
+                    yield {"type": "tool", "name": "web search"}
+                elif kind == "item.completed" and itype == "file_change":
+                    paths = [Path(str(c.get("path", ""))).name for c in item.get("changes") or []]
+                    yield {"type": "tool", "name": "edit: " + ", ".join(paths)[:80]}
+                elif kind == "item.completed" and itype == "agent_message":
+                    text = str(item.get("text") or "")
+                    if text:
+                        yield {"type": "text", "text": ("\n\n" if said else "") + text}
+                        said = True
+                elif kind == "turn.completed":
+                    finished = True
+                    yield {"type": "done", "session_id": thread, "cost": None, "error": False,
+                           "usage_tokens": event.get("usage")}
+                elif kind in ("turn.failed", "error"):
+                    err = event.get("error") if kind == "turn.failed" else event
+                    msg = err.get("message") if isinstance(err, dict) else err
+                    if kind == "turn.failed":
+                        finished = True
+                        yield {"type": "error", "text": _codex_error(msg)}
+                        yield {"type": "done", "session_id": thread, "cost": None, "error": True}
+                    elif "reconnect" not in str(msg).lower():
+                        stray = [*stray, _codex_error(msg)[:300]][-STRAY_LINES:]
+            try:
+                code = proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                _kill_tree(proc)
+                code = None
+            if thread:
+                limits = codex_rate_limits(thread)
+                if limits:
+                    yield {"type": "usage", "provider": "codex", "info": limits}
+            if not finished and self._stopped:
+                yield {"type": "error", "text": "Stopped."}
+            elif not finished and not timed_out:
+                detail = " ".join(stray) or "no output"
+                yield {"type": "error",
+                       "text": f"Codex stopped without replying (exit code {code}): {detail}"}
+        finally:
+            self._proc = None
+            self._lock.release()
+
+
+#: How many agents may run a turn at the same time. Each turn is a Claude Code
+#: process plus its MCP servers, several hundred MB together, and this PC has
+#: 8 GB; the operator can raise it with JARVIS_CHAT_MAX_AGENTS.
+MAX_PARALLEL_AGENTS = max(1, int(os.environ.get("JARVIS_CHAT_MAX_AGENTS") or 3))
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+
+
+class _Agent:
+    def __init__(self, agent_id: str, session_id: str | None, title: str,
+                 threads: dict[str, str] | None = None) -> None:
+        # session_id names the chat (its History file): the id of its first
+        # session, whichever model that was. threads holds each provider's own
+        # session to resume: {"claude": ..., "codex": ...}.
+        self.id, self.session_id, self.title = agent_id, session_id, title
+        self.threads: dict[str, str] = dict(threads or {})
+        self.runners: dict[str, Any] = {}
+        self.provider = ""            # provider of the running or last turn
+        self.status = "idle"          # idle | working | error
+        self.created = self.updated = self.started = _now()
+        self.turn = 0
+        self.message = ""
+        self.model = ""               # chosen model id; "" = Claude Code's default
+        self.effort = ""              # chosen effort level; "" = the model's default
+        self.model_used = ""          # what Claude Code reported it ran
+        self.suggestion = ""          # likely next message, offered on Tab
+        self.events: list[dict[str, Any]] = []
+
+
+class AgentManager:
+    """Several chat agents, each a Claude Code session, working at the same time.
+
+    Each agent runs one turn at a time in its own thread, so a reply keeps going
+    whether or not a browser is watching; the browser polls `events`. Every turn
+    is saved to the ChatStore under its Claude session id, as single chats were.
+    Agents live in memory: a server restart ends running turns and empties the
+    list, while the saved chats stay in History.
+    """
+
+    #: How much of an earlier conversation is handed to the other model when a
+    #: chat switches between Claude and GPT (characters, newest kept).
+    HANDOFF_CHARS = 16_000
+
+    def __init__(self, store: ChatStore, runner_factory: Any = None,
+                 max_parallel: int = MAX_PARALLEL_AGENTS,
+                 usage: UsageTracker | None = None, codex_factory: Any = None) -> None:
+        self.store = store
+        self.factories = {"claude": runner_factory or ChatRunner,
+                          "codex": codex_factory or CodexRunner}
+        self.max_parallel = max_parallel
+        self.usage = usage
+        # A Condition, so `events(wait=...)` can sleep until something changes
+        # instead of the browser polling every 700 ms.
+        self._lock = threading.Condition()
+        self._agents: dict[str, _Agent] = {}
+        # One Claude process opened ahead of a new chat's first message:
+        # (runner, model, effort), adopted by the agent that sends it.
+        self._spare: tuple[Any, str, str] | None = None
+
+    def _summary(self, a: _Agent) -> dict[str, Any]:
+        text = "".join(e.get("text", "") for e in a.events if e.get("type") in ("text", "error"))
+        tools = [e.get("name", "") for e in a.events if e.get("type") == "tool"]
+        return {"id": a.id, "session_id": a.session_id, "title": a.title, "status": a.status,
+                "created": a.created, "updated": a.updated, "started": a.started, "turn": a.turn,
+                "message": a.message[:300],
+                "preview": " ".join(split_suggestion(text)[0].split())[-240:],
+                "tools": tools[-3:], "tool_count": len(tools),
+                "model": a.model, "model_used": a.model_used, "suggestion": a.suggestion,
+                "provider": a.provider, "effort": a.effort}
+
+    def list(self) -> dict[str, Any]:
+        """Working agents first, then the rest, most recently active first."""
+        with self._lock:
+            agents = [self._summary(a) for a in self._agents.values()]
+        agents.sort(key=lambda a: a["updated"], reverse=True)
+        agents.sort(key=lambda a: a["status"] != "working")
+        working = sum(a["status"] == "working" for a in agents)
+        return {"agents": agents, "max_parallel": self.max_parallel, "working": working}
+
+    def send(self, message: str, agent_id: str | None = None,
+             session_id: str | None = None, model: str | None = None,
+             effort: str | None = None) -> dict[str, Any]:
+        """Start a turn: on the given agent, on the agent already holding that
+        Claude session, or on a new agent. `model` is a CHAT_MODELS id ("" or
+        None keeps Claude Code's default). Returns {"agent": ...} or {"error": ...}."""
+        message = message.strip()
+        if not message:
+            return {"error": "Empty message."}
+        model = model or ""
+        if model not in MODEL_IDS:
+            return {"error": f"Unknown model {model!r}."}
+        effort = effort or ""
+        if effort not in EFFORT_IDS:
+            return {"error": f"Unknown effort level {effort!r}."}
+        with self._lock:
+            agent = self._agents.get(agent_id or "")
+            if agent is None and session_id:
+                agent = next((a for a in self._agents.values() if a.session_id == session_id), None)
+            if agent is not None and agent.status == "working":
+                return {"error": "This agent is still working on its last message.",
+                        "agent": self._summary(agent)}
+            working = sum(a.status == "working" for a in self._agents.values())
+            if working >= self.max_parallel:
+                return {"error": f"{working} agents are already working, the most this PC runs "
+                                 "at once. Wait for one to finish or stop one in Agents."}
+            if agent is None:
+                title, threads = message.splitlines()[0][:80], {}
+                if session_id:
+                    # A chat from History: its saved threads, or, for chats saved
+                    # before GPT was added, the Claude session it was named after.
+                    with contextlib.suppress(OSError, ValueError):
+                        saved = self.store.get(session_id)
+                        title = saved.get("title") or title
+                        threads = dict(saved.get("threads") or {})
+                    threads = threads or {"claude": session_id}
+                agent = _Agent(uuid.uuid4().hex[:12], session_id, title, threads)
+                self._agents[agent.id] = agent
+            agent.status, agent.events, agent.message = "working", [], message
+            agent.model, agent.effort, agent.suggestion = model, effort, ""
+            agent.provider = provider_of(model)
+            agent.turn += 1
+            agent.started = agent.updated = _now()
+            summary = self._summary(agent)
+            self._lock.notify_all()
+        threading.Thread(target=self._run, args=(agent, message), daemon=True,
+                         name=f"agent-{agent.id}").start()
+        return {"agent": summary}
+
+    def _handoff(self, agent: _Agent, provider: str, message: str) -> str:
+        """The message for a provider joining a chat that another model began:
+        the saved conversation so far, then the new message. Tool output is not
+        in the saved chat, so the joining model may need to re-read files."""
+        try:
+            saved = self.store.get(agent.session_id or "")
+        except (OSError, ValueError):
+            return message
+        lines = []
+        for m in saved.get("messages") or []:
+            who = "Operator" if m.get("role") == "user" else \
+                f"Assistant ({m.get('model') or 'Claude'})"
+            lines.append(f"{who}: {m.get('text', '')}")
+        if not lines:
+            return message
+        transcript = "\n\n".join(lines)[-self.HANDOFF_CHARS:]
+        other = "Claude" if provider == "codex" else "GPT"
+        return (f"<earlier-conversation note=\"This chat so far, with {other} and possibly "
+                f"you, saved as text; tool output is not included, so re-read files rather than "
+                f"trusting quoted figures.\">\n{transcript}\n</earlier-conversation>\n\n"
+                f"Continue the conversation. The operator's new message:\n{message}")
+
+    def _run(self, agent: _Agent, message: str) -> None:
+        text: list[str] = []
+        tools: list[str] = []
+        cost, failed = None, False
+        provider = agent.provider or "claude"
+        runner = agent.runners.get(provider)
+        if runner is None and provider == "claude" and not agent.threads.get("claude"):
+            runner = self._take_spare(agent.model, agent.effort)
+            if runner is not None:
+                agent.runners[provider] = runner
+        if runner is None:
+            runner = agent.runners[provider] = self.factories[provider]()
+        resume = agent.threads.get(provider)
+        prompt = message if resume or not agent.session_id else \
+            self._handoff(agent, provider, message)
+        try:
+            # effort is passed only when chosen, so runners without it still work
+            extra = {"effort": agent.effort} if agent.effort else {}
+            for event in runner.stream(prompt, resume, model=agent.model or None, **extra):
+                kind = event.get("type")
+                if kind == "usage":
+                    if self.usage is not None:
+                        if event.get("provider") == "codex":
+                            self.usage.record_codex(event.get("info"))
+                        else:
+                            self.usage.record(event.get("info"))
+                    continue  # account-wide, served by /api/chat/meta, not per turn
+                if kind == "session" and event.get("model"):
+                    agent.model_used = str(event["model"])
+                if event.get("session_id"):
+                    with self._lock:
+                        agent.threads[provider] = event["session_id"]
+                        agent.session_id = agent.session_id or event["session_id"]
+                    event = {**event, "session_id": agent.session_id}
+                if kind == "text":
+                    text.append(event.get("text", ""))
+                elif kind == "tool":
+                    tools.append(event.get("name", ""))
+                elif kind == "error":
+                    text.append("\n\n**" + event.get("text", "") + "**")
+                    failed = True
+                elif kind == "done":
+                    cost = event.get("cost")
+                    failed = failed or bool(event.get("error"))
+                with self._lock:
+                    agent.events.append(event)
+                    agent.updated = _now()
+                    self._lock.notify_all()
+        except Exception as exc:  # a runner bug must not leave the agent "working"
+            failed = True
+            event = {"type": "error", "text": f"{type(exc).__name__}: {exc}"}
+            text.append("\n\n**" + event["text"] + "**")
+            with self._lock:
+                agent.events.append(event)
+        finally:
+            body, suggestion = split_suggestion("".join(text).strip())
+            if suggestion and not failed:
+                with self._lock:
+                    agent.suggestion = suggestion
+                    agent.events.append({"type": "suggest", "text": suggestion})
+            label = next((m["label"] for m in CHAT_MODELS if m["id"] == agent.model and m["id"]),
+                         "") or agent.model_used or PROVIDER_LABELS.get(provider, "")
+            try:
+                self.store.save_turn(agent.session_id or "", message, body, tools, cost,
+                                     model=label, threads=dict(agent.threads))
+            except Exception as exc:  # the reply is in the agent; only history failed
+                print(f"chat history save failed: {type(exc).__name__}: {exc}", flush=True)
+            with self._lock:
+                agent.status = "error" if failed else "idle"
+                agent.updated = _now()
+                self._lock.notify_all()
+
+    #: Longest `events` holds a request open waiting for something new.
+    MAX_WAIT_SECONDS = 20.0
+
+    def events(self, agent_id: str, since: int = 0, turn: int | None = None,
+               wait: float = 0.0) -> dict[str, Any]:
+        """The agent's state and the current turn's events from index `since`.
+        A `turn` other than the current one restarts from 0. With `wait`, a
+        request with nothing new yet is held (up to MAX_WAIT_SECONDS) until an
+        event arrives or the turn ends, so the browser sees text as it streams."""
+        deadline = time.monotonic() + max(0.0, min(wait, self.MAX_WAIT_SECONDS))
+        with self._lock:
+            while True:
+                agent = self._agents.get(agent_id)
+                if agent is None:
+                    return {"error": "unknown agent"}
+                if turn is not None and turn != agent.turn:
+                    since = 0
+                    break
+                left = deadline - time.monotonic()
+                if len(agent.events) > since or agent.status != "working" or left <= 0:
+                    break
+                self._lock.wait(left)
+            since = max(0, min(since, len(agent.events)))
+            return {**self._summary(agent), "events": agent.events[since:],
+                    "next": len(agent.events)}
+
+    def stop(self, agent_id: str) -> dict[str, Any]:
+        with self._lock:
+            agent = self._agents.get(agent_id)
+            runner = agent.runners.get(agent.provider) if agent else None
+        return {"stopped": bool(runner and runner.stop())}
+
+    def dismiss(self, agent_id: str) -> dict[str, Any]:
+        """Remove an agent that is not working from the list (its chat stays saved)."""
+        with self._lock:
+            agent = self._agents.get(agent_id)
+            if agent is None or agent.status == "working":
+                return {"dismissed": False}
+            del self._agents[agent_id]
+        for runner in agent.runners.values():
+            close = getattr(runner, "close", None)
+            if close:
+                close()
+        return {"dismissed": True}
+
+    def warm(self, agent_id: str | None = None, model: str | None = None,
+             effort: str | None = None) -> dict[str, Any]:
+        """Open a Claude process ahead of the next message (the composer calls
+        this when it gets focus), so the reply starts about 4 seconds sooner.
+        GPT runs per turn and is not warmed."""
+        model, effort = model or "", effort or ""
+        if model not in MODEL_IDS or effort not in EFFORT_IDS or provider_of(model) != "claude":
+            return {"warm": False}
+        with self._lock:
+            agent = self._agents.get(agent_id or "")
+            if agent is not None and agent.status == "working":
+                return {"warm": False}
+            if agent is not None:
+                runner = agent.runners.get("claude")
+                if runner is None:
+                    runner = agent.runners["claude"] = self.factories["claude"]()
+                session = agent.threads.get("claude")
+            else:
+                spare = self._spare
+                if spare is not None and spare[1:] == (model, effort):
+                    runner = spare[0]
+                else:
+                    if spare is not None:
+                        getattr(spare[0], "close", lambda: None)()
+                    runner = self.factories["claude"]()
+                    self._spare = (runner, model, effort)
+                session = None
+        warm = getattr(runner, "warm", None)
+        ok = bool(warm and warm(session, model, effort))
+        return {"warm": ok}
+
+    def _take_spare(self, model: str, effort: str) -> Any:
+        with self._lock:
+            spare, self._spare = self._spare, None
+        if spare is None:
+            return None
+        if spare[1:] == (model or "", effort or ""):
+            return spare[0]
+        getattr(spare[0], "close", lambda: None)()
+        return None
 
 
 # --------------------------------------------------------------------------
@@ -194,7 +1132,7 @@ def market_view(book) -> dict[str, Any]:
         out["apex"] = {"error": f"{type(exc).__name__}: {exc}"}
 
     regime_syms = ["SPY", "QQQ", "IWM", *DEFENSIVE, *CYCLICAL]
-    quotes = book.runner.webull_quotes(regime_syms, book.settings, book.args.market_token_dir)
+    quotes = book.quotes(regime_syms)
     try:
         regime = book.runner.classify_regime(data / "historical", dt.date.today(), quotes)
         out["regime"] = {"label": str(regime.label),
@@ -559,6 +1497,31 @@ ACTIONS: dict[str, dict[str, Any]] = {
 }
 
 
+_terminal_at = 0.0
+
+
+def open_terminal() -> dict[str, Any]:
+    """Open a visible PowerShell window on this PC, in the JARVIS folder.
+
+    It runs nothing: commands JARVIS suggests are copied and pasted by the
+    operator, who sees each one before it runs. A fixed program, no input from
+    the request, at most one window every 5 seconds.
+    """
+    global _terminal_at
+    if os.name != "nt":
+        return {"error": "Opening PowerShell only works on the Windows PC."}
+    if time.monotonic() - _terminal_at < 5:
+        return {"error": "A PowerShell window was just opened."}
+    try:
+        subprocess.Popen(["powershell.exe", "-NoExit", "-NoLogo"], cwd=str(MAIN),
+                         creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                         stdin=subprocess.DEVNULL, stdout=None, stderr=None)
+    except OSError as exc:
+        return {"error": f"Could not open PowerShell: {exc}"}
+    _terminal_at = time.monotonic()
+    return {"opened": True, "cwd": str(MAIN)}
+
+
 class Jobs:
     """Runs one named action at a time in the background and keeps its log."""
 
@@ -667,6 +1630,7 @@ def map_view(repo: Path = WORKTREE) -> dict[str, Any]:
             "summary": " ".join(str(w.get("summary", "")).split()),
             "run": w.get("run", ""), "docs": w.get("docs") or [],
             "open": w.get("open") or [], "why_new": w.get("why_new", ""),
+            "feeds": w.get("feeds") or [],
             "files": w["_files"], "n_files": w["_n_files"],
             "last_touched": w["_last_touched"], "tests": w["_tests"],
             "stale": w["_stale"],
@@ -732,8 +1696,10 @@ def research_view() -> dict[str, Any]:
             "review": {"markdown": review_md, "generated": reviewed, "paused": paused}}
 
 
-__all__ = ["ACTIONS", "BLOCKED_TOOLS", "ChatRunner", "Jobs", "controls_view", "market_view",
-           "news_view", "research_view", "run_backtest", "screen"]
+__all__ = ["ACTIONS", "BLOCKED_TOOLS", "CHAT_EFFORTS", "CHAT_MODELS", "AgentManager",
+           "ChatRunner", "CodexRunner", "Jobs", "UsageTracker", "codex_executable", "controls_view", "market_view",
+           "news_view", "open_terminal", "provider_of", "research_view", "run_backtest", "screen",
+           "split_suggestion"]
 
 
 # --------------------------------------------------------------------------
@@ -801,8 +1767,7 @@ def chart_bars(book, symbol: str, rng: str) -> dict[str, Any]:
 
 
 def quotes_view(book, symbols: list[str]) -> dict[str, Any]:
-    q = book.runner.webull_quotes(sorted(set(s.upper() for s in symbols))[:60], book.settings,
-                                  book.args.market_token_dir)
+    q = book.quotes(sorted(set(s.upper() for s in symbols))[:60])
     out = {}
     for sym, v in q.items():
         px = float(v.effective_price) if v.effective_price else None
@@ -919,7 +1884,8 @@ class ChatStore:
         return self.root / f"{safe}.json"
 
     def save_turn(self, sid: str, user: str, assistant: str, tools: list[str],
-                  cost: float | None) -> None:
+                  cost: float | None, model: str = "",
+                  threads: dict[str, str] | None = None) -> None:
         if not sid:
             return
         now = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
@@ -932,8 +1898,12 @@ class ChatStore:
                 chat = {"id": sid, "title": user.strip().splitlines()[0][:80] if user.strip() else "Chat",
                         "created": now, "messages": [], "cost": 0.0}
             chat["messages"].append({"role": "user", "text": user, "ts": now})
-            chat["messages"].append({"role": "assistant", "text": assistant, "tools": tools[-30:],
-                                     "ts": now})
+            reply = {"role": "assistant", "text": assistant, "tools": tools[-30:], "ts": now}
+            if model:
+                reply["model"] = model
+            chat["messages"].append(reply)
+            if threads:
+                chat["threads"] = {**(chat.get("threads") or {}), **threads}
             chat["updated"] = now
             chat["cost"] = round(float(chat.get("cost") or 0) + float(cost or 0), 4)
             path.write_text(json.dumps(chat, ensure_ascii=False), encoding="utf-8")
@@ -945,6 +1915,9 @@ class ChatStore:
             try:
                 c = json.loads(p.read_text(encoding="utf-8"))
             except (OSError, ValueError):
+                continue
+            # The folder also holds usage.json; only chat files have an id and messages.
+            if not isinstance(c, dict) or "id" not in c or not isinstance(c.get("messages"), list):
                 continue
             if q and q not in c.get("title", "").lower() and not any(
                     q in m.get("text", "").lower() for m in c.get("messages", [])):
@@ -1015,7 +1988,7 @@ def record_real_snapshot(state: dict[str, Any]) -> None:
                 continue
             break
     if prev:
-        flows = cashflows.detect(prev, detail, ts)
+        flows = cashflows.detect(prev, detail, ts) + cashflows.new_accounts(prev, row["accounts"], ts)
         if flows:
             with (REAL_DIR / "flows.jsonl").open("a", encoding="utf-8") as fh:
                 for f in flows:
@@ -1178,7 +2151,10 @@ def real_history(book, rng: str, estimate: bool = False, broker: str = "all") ->
     return {
         "range": rng, "broker": broker, "series": series, "baseline": base,
         "change": (end - base - net_flow) if end is not None and base else None,
-        "change_pct": ((end - net_flow) / base - 1) if end is not None and base else None,
+        # Money that came in during the range was also at work: measure against it too,
+        # or $5 lost on a just-connected $3,000 account reads as -29,600%.
+        "change_pct": ((end - base - net_flow) / (base + max(net_flow, 0.0)))
+                      if end is not None and base and base + max(net_flow, 0.0) > 0 else None,
         "net_flows": round(net_flow, 2),
         "flows": [{"t": _ep(pd.Timestamp(f["ts"]).tz_convert("America/New_York").tz_localize(None)),
                    "amount": f["amount"], "kind": f["kind"], "account": f["account"]} for f in in_window],

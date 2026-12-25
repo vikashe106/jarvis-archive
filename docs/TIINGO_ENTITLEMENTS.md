@@ -1,5 +1,9 @@
 # Tiingo entitlements — what the $30/month actually buys
 
+> **HISTORICAL (audit 2026-12-13).** This audited the paid Power plan, which the operator cancelled
+> (2026-12-10). What the free tier is entitled to, and its limits, are UNVERIFIED. Do not rely on the
+> "entitled" rows below for the current account.
+
 **Audited live 2026-09-02 against the configured token.** Every row below was
 called and its response inspected; this is not from documentation.
 

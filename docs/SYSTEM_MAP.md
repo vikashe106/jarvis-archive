@@ -10,6 +10,7 @@ the parts fit; that one says what exists. `scripts/build_jarvis_map.py --check`
 fails when a module belongs to no wing, so new work names the wing it extends.
 
 Windows baseline reconciled 2026-12-10 (Windows desktop, from the repo at `f75bb3f` plus this change).
+Scheduled-task state re-checked 2026-12-13 (section 7, item 1).
 
 ---
 
@@ -127,7 +128,7 @@ Source: operator, 2026-12-10, from the Mac's research. The matching
 
 ## 7. Open items
 
-1. **Webull scheduled jobs.** Webull is retired, and these Windows tasks were reported on the desktop on 2026-12-10: `JARVIS paper trade`, `JARVIS paper trade AI`, `JARVIS paper snapshot`, `JARVIS paper review` (Ready) and `JARVIS paper live` (Running; it appears to serve the web app). The weekly paper review still ran on 2026-12-04. Decision needed: which of them to disable.
+1. **Webull scheduled jobs: RESOLVED (checked 2026-12-13).** `JARVIS paper trade`, `paper trade AI`, `paper snapshot`, `paper review` and `paper live` are all Disabled (last runs 2026-12-04 to 2026-12-13). Enabled: `JARVIS monitor`, `JARVIS drive mirror` and `JARVIS paper catalyst` (the Alpaca experiment; registered, never run yet, first fire 2026-12-14 09:30).
 2. **Research ledger (merged locally).** Repo-root `research_ledger.jsonl` is canonical. The worktree retains the first 58 entries and appends eight reviewed Mac records and two correction links via `scripts/import_mac_ledger.py`. The home ledger remains untouched. Verify legacy home scripts before allowing further writes.
 3. **Universe (resolved 2026-12-10).** One list, `config/unified_universe.json`: 1,838 names, the union of the S&P 1500 and the `jarvis` screen universe, built by `scripts/build_unified_universe.py`. The Mac scanner adds these names to its S&P 1500 load, and `jarvis screen` reports coverage. 1,688 have price history here; 150 need a backfill (EODHD) before they can be screened. Each stack still applies its own price and liquidity filters.
 4. **Accounts.** Confirm which account is funded.

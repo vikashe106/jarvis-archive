@@ -27,7 +27,8 @@ def test_every_robinhood_money_moving_tool_is_blocked() -> None:
     required = {prefix + n for n in (
         "place_equity_order", "place_option_order", "place_crypto_order",
         "cancel_equity_order", "cancel_option_order", "cancel_crypto_order",
-        "exercise_option", "cancel_option_exercise")}
+        "exercise_option", "cancel_option_exercise",
+        "place_advanced_order", "cancel_advanced_order")}
     assert required <= blocked
 
 

@@ -14,10 +14,10 @@ behaviour rests on its instructions, not on anything it cannot get around.
 
 | Control | Where |
 |---|---|
-| The 8 Robinhood order/cancel/exercise MCP tools are removed from the chat's toolset | `BLOCKED_TOOLS`, passed as `--disallowedTools` (scripts/web_features.py) |
+| The 10 Robinhood order/cancel/exercise MCP tools (the 8 original names plus `place_advanced_order` and `cancel_advanced_order`, added 2026-12-13 when the connector's tool list showed them) are removed from the chat's toolset | `BLOCKED_TOOLS`, passed as `--disallowedTools` (scripts/web_features.py) |
 | No path in the web server turns chat text into an order; the server never imports an order-sending component | tests/unit/test_chat_guardrails.py |
 | The browser can only run NAMED Controls actions, never a free-form command; POSTs need the per-start token; Host/Origin checked; remote access only for the PC owner's Tailscale login | scripts/paper_live.py |
-| Paper orders only reach an account the broker verified as a Webull sandbox/paper account (fails closed otherwise) | jarvis/providers/broker/webull_paper.py |
+| Paper orders only reach an account the broker verified as a paper account (fails closed otherwise). Webull is retired; the live path is Alpaca paper | jarvis/providers/broker/alpaca_paper.py, tests/safety/test_alpaca_paper.py |
 | Scheduled trading, and Controls buttons that send paper orders, run the RELEASED code (jarvis-live), which moves only after the full test suite passes on a clean tree | scripts/release.py, `_paper_cmd` |
 | Live trading needs three separate operator settings in .env; with any missing, JARVIS stays in SHADOW | jarvis/config.py, tests/safety |
 

@@ -27,7 +27,9 @@ import json
 from pathlib import Path
 
 FLOW_MIN = 25.0
-EXTERNAL = {"deposit", "withdrawal", "transfer"}
+# "tracking_start": an account that enters the tracker with money already in it
+# (newly connected, or un-hidden). Its value arrives in one step and is not a gain.
+EXTERNAL = {"deposit", "withdrawal", "transfer", "tracking_start"}
 
 
 def detect(prev: dict, cur: dict, ts: str) -> list[dict]:
@@ -58,6 +60,19 @@ def detect(prev: dict, cur: dict, ts: str) -> list[dict]:
             kind = "income" if residual > 0 else "fee"
         out.append({"id": f"{ts}|{acct}", "ts": ts, "account": acct, "amount": round(residual, 2),
                     "kind": kind, "auto": True, "approx": notional > 0})
+    return out
+
+
+def new_accounts(prev: dict, values: dict, ts: str) -> list[dict]:
+    """Accounts in `values` ({account: value}) that the previous snapshot did not
+    have. Each one's value is an external inflow, so connecting or un-hiding an
+    account never shows up as a day's profit."""
+    out = []
+    for acct, value in values.items():
+        if acct in prev or abs(float(value or 0)) < 1.0:
+            continue
+        out.append({"id": f"{ts}|{acct}|tracking_start", "ts": ts, "account": acct,
+                    "amount": round(float(value), 2), "kind": "tracking_start", "auto": True, "approx": False})
     return out
 
 
