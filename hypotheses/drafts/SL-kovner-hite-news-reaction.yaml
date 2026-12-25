@@ -1,0 +1,43 @@
+# DRAFT -- NOT REGISTERED, NOT RUN. Skipped 2026-12-09: no point-in-time EPS
+# surprise data. The nightly pass reads hypotheses/*.yaml only, so this folder
+# is never registered by accident.
+#
+# Why it is skipped: the test needs, for every report 2016-2025, the consensus
+# EPS estimate as it stood BEFORE the report and the report's timestamp. Jarvis
+# has neither in the store. earnings_revision_engine reads yfinance's current
+# earnings history, whose "estimate" column is not a vintage, and a surprise
+# computed from a revised estimate is look-ahead. Alpha Vantage's EARNINGS
+# endpoint carries estimatedEPS / reportedDate per symbol, but its estimate
+# vintage is undocumented and nothing is cached. Running on either would test
+# the data, not the claim.
+#
+# Low prior: PEAD already failed here (p >= 0.24). This conditions on it.
+#
+# What it would take: a point-in-time surprise event file under the data root
+# (symbol, report timestamp, consensus-at-report, actual), plus a new design
+# kind, `event_arm_difference`: arms built from an event file and the day-0 to
+# day+1 reaction rather than price features. Neither exists yet. When both do,
+# this draft moves to hypotheses/ unchanged in substance and is registered as a
+# new trial.
+id: SL-kovner-hite-news-reaction
+title: >-
+  Among positive EPS surprises, names that "shrug" (day 0 to +1 return at or
+  below -2%) underperform names that "confirm" (at or above +2%) over the next
+  20 sessions, net of costs
+drafted_by: llm
+registered: null
+wisdom_entry: wiz_news_reaction (Kovner; Hite)
+design_sketch:
+  kind: event_arm_difference          # does not exist yet
+  events: "positive surprise: actual EPS > point-in-time consensus"
+  reaction_window: "close of day 0 (last close before the report) to close of day +1"
+  arm_a: {name: confirmed, reaction: ">= +2%"}
+  arm_b: {name: shrugged, reaction: "<= -2%"}
+  entry: "open of day +2"
+  horizon_sessions: 20
+  benchmarks: [SPY, IWM, IWN]
+  direction: a_above_b
+  universe: {min_price: 5, min_median_dollar_volume: 20000000, liquidity_lookback: 20}
+  periods: {discovery: 2016-01-01..2022-12-31, out_of_sample: 2023-01-01..2025-12-31}
+  costs: "ADV ladder, mac/cost_model.py"
+  thresholds: {alpha: 0.05, min_net_edge_bps: 15, placebo_percentile: 0.95, min_group_dates: 50}

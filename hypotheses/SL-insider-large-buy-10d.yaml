@@ -1,0 +1,88 @@
+# Signal-lab hypothesis spec. Pre-registered: once the lab registers this file
+# its hash is locked in hypothesis_registry.jsonl and any later edit to a value
+# makes the runner refuse it. Comments may change; values may not. To test a
+# variation, copy it to a new file with a new id -- it will count as a new trial.
+#
+# Validate without reading any data:
+#   python scripts/run_signal_lab.py check hypotheses/SL-insider-large-buy-10d.yaml
+
+id: SL-insider-large-buy-10d
+title: Large open-market insider buys predict 10-session excess returns in liquid names
+drafted_by: llm
+registered: 2026-12-09
+
+rationale: >
+  The 2016-2022 insider census (Mac study insider_verdict.py, 2026-06-14) found
+  real gross information in open-market insider buying that did not survive
+  realistic costs. The 2026-12-09 EODHD rerun (Mac insider_verdict_eodhd.py,
+  survivorship-complete pricing) reported, for buys of $100k or more in liquid
+  names at a 10-day horizon, about +1.22% net with p = 0.02, failing Bonferroni.
+  Those figures are as reported by that study and are not re-derived here. A
+  p of 0.02 after many cells is a lead, not a finding; the honest next step is
+  one pre-registered test on data the lead was not selected on.
+  Caveat on cleanliness: trial #23 (H-2f944a21b0, insider purchase CLUSTERS,
+  20-day hold) already read 2021-2026 insider data as its held-out set and was
+  rejected at -45.7 bps per 20 sessions vs SPY (PROJECT_STATE.md). This
+  spec's definition (single filing-day buys of at least $100k, 10 sessions) was
+  not evaluated on 2023-2025, but the period is not untouched by insider
+  research in general.
+
+prediction: >
+  Over entries from 2023-01-01 to 2025-12-31, buying at the first open strictly
+  after the Form 4 filing date and selling at the close 10 sessions later earns
+  a positive mean net excess return over SPY per signal date, after a 21.6bps
+  round trip, of at least 15bps; it beats at least 95% of random-name placebos
+  drawn from the same eligible universe on the same dates; it is positive in
+  both halves of the period and in at least 60% of purged walk-forward folds;
+  and its Newey-West p-value stays at or below 0.05 after Holm correction over
+  every trial in the registry.
+
+period:
+  start: 2023-01-01
+  end: 2025-12-31
+
+universe:
+  source: bar_store                     # every symbol held, incl. EODHD-backfilled delisted names
+  min_price: 5.0                        # RAW close on the signal date
+  min_median_dollar_volume: 10000000    # median RAW close x RAW volume, 20 sessions to the signal date
+  liquidity_lookback: 20
+
+signal:
+  kind: event_file
+  path: research/form345/open_market.parquet   # relative to the data root; scripts/pull_form345.py
+  symbol_column: ISSUERTRADINGSYMBOL
+  known_date_column: FILING_DATE               # when the buy became public, not when it happened
+  row_filters:
+    - {column: TRANS_CODE, op: "==", value: P}             # open-market purchase
+    - {column: TRANS_ACQUIRED_DISP_CD, op: "==", value: A} # acquired
+    - {column: AFF10B5ONE, op: not_in, value: ["1", "true"]}   # not a pre-scheduled 10b5-1 plan
+  value_columns: [TRANS_SHARES, TRANS_PRICEPERSHARE]       # value = shares x price, summed per symbol per filing date
+  min_event_value: 100000
+  price_column: TRANS_PRICEPERSHARE                        # guards against a reused ticker priced as the wrong company
+  max_price_deviation: 0.25
+
+trade:
+  side: long
+  entry: next_open
+  horizon_sessions: 10
+  one_event_per_symbol_within: 10       # a second filing inside an open hold is the same position
+
+benchmark: SPY
+
+costs:
+  round_trip_bps: 21.6
+  stress_round_trip_bps: 40.0
+
+tests:
+  bootstrap_resamples: 5000
+  permutation_draws: 1000
+  walk_forward_folds: 5
+  seed: 20261209
+
+thresholds:
+  alpha: 0.05
+  min_net_edge_bps: 15.0
+  placebo_percentile: 0.95
+  min_events: 100
+  min_signal_dates: 50
+  min_positive_fold_share: 0.6

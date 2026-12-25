@@ -1,0 +1,109 @@
+# ---- SECRETS: never commit ----
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets.yaml
+credentials.json
+.jarvis_keyring
+
+# ---- Python ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---- Data: never commit large or point-in-time datasets ----
+data/raw/
+data/normalized/
+data/historical/
+data/features/
+data/events/
+data/backtests/
+data/monte_carlo/
+data/shadow/
+data/live/
+data/cache/
+*.parquet
+*.duckdb
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+
+# ---- Logs / runtime state ----
+logs/
+*.log
+runtime_state/
+
+# ---- Node (dashboard, Phase 9) ----
+node_modules/
+dist/
+.vite/
+
+# ---- OS / editor ----
+Thumbs.db
+desktop.ini
+.DS_Store
+.idea/
+.vscode/
+
+# SEC companyfacts cache: multi-MB JSON per filer, re-downloadable for free
+data/fundamentals/
+data/reference/
+data/panels/
+data/options/
+data/reference/fama_french_daily.parquet
+data/events/
+.codex-test-tmp/
+data/reference/sectors.json
+data/reference/liquid_universe/
+data/panels/
+data/shadow/
+data/live/scheduler_state.json
+data/live/exit_plans.jsonl
+data/live/equity_marks.json
+
+# Earnings archive: 59 raw broker payloads, ~22MB, rebuildable from
+# scripts/fetch_earnings_history.py. Kept out of git for size, not secrecy.
+data/events/earnings/
+
+# Spread panel: 433k symbol-months derived from bars, rebuildable in minutes
+# from scripts/build_spread_panel.py. Not a risk-limit input.
+data/panels/spread_panel.parquet
+
+# Long index history and the T-bill cache: rebuildable from
+# scripts/backfill_index_history.py and FRED in under a minute.
+data/historical/index_long/
+data/reference/tbill_3m.json
+data/panels/index_timing_results.json
+data/panels/overlay_results.json
+data/panels/gtaa_results.json
+data/research/
+
+# Webull OpenAPI access token, written by the SDK's TokenManager.
+#
+# It is a bearer credential: anyone holding it can call the market-data API as
+# this account until it expires or is revoked. Safety invariant 11 says secrets
+# never reach git, and this one arrived by way of `git add -A` picking up a file
+# the SDK created without being asked. The directory is ignored wholesale so a
+# future token file under a different name cannot repeat it.
+conf/
+
+# Local runtime data (chat transcripts, paper/real journals and logs). Never commit.
+data/chat/
+data/paper/
+data/real/
+
+# Runtime state and caches of the Mac modules when run on Windows (mac/win_run.py).
+data/mac/
+
+# outside-model handoff bundle
+handoff/

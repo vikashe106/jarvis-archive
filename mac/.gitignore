@@ -1,0 +1,22 @@
+# Default-deny: this repo root is the user's home directory. Nothing is
+# tracked unless explicitly un-ignored below. Do not remove the leading "/*".
+/*
+
+# Jarvis source (top-level .py modules + tests)
+!/.gitignore
+!/*.py
+!/tests/
+!/tests/*.py
+!/README.md
+
+# Never track secrets, caches, or runtime/account state even inside allowed dirs
+*.env
+.env*
+*_key*
+*token*
+*secret*
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+!/evaluate.cmd

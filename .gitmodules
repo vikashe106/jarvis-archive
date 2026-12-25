@@ -1,0 +1,19 @@
+[submodule "external/awesome-investing-tools"]
+	path = external/awesome-investing-tools
+	url = https://github.com/Jera-Value/awesome-investing-tools-and-software-directory
+[submodule "external/tradingagents"]
+	path = external/tradingagents
+	url = https://github.com/TauricResearch/TradingAgents
+	shallow = true
+[submodule "external/ai-hedge-fund"]
+	path = external/ai-hedge-fund
+	url = https://github.com/virattt/ai-hedge-fund
+	shallow = true
+[submodule "external/finrobot"]
+	path = external/finrobot
+	url = https://github.com/AI4Finance-Foundation/FinRobot
+	shallow = true
+[submodule "external/fingpt"]
+	path = external/fingpt
+	url = https://github.com/AI4Finance-Foundation/FinGPT
+	shallow = true

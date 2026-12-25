@@ -1,0 +1,16 @@
+# JARVIS research-lab dependencies (Phase 5+). Installed separately: heavy wheels.
+-r requirements.txt
+scipy>=1.13
+scikit-learn>=1.5
+statsmodels>=0.14
+matplotlib>=3.9
+lightgbm>=4.4
+xgboost>=2.1
+
+# Excel and Word output for the fsi-* report skills (.claude/skills)
+openpyxl>=3.1
+python-docx>=1.1
+
+# Mac research tools (mac/): unofficial price/fundamentals feed and its XML guard
+yfinance>=1.0
+defusedxml>=0.7

@@ -1,0 +1,55 @@
+# Trading-wisdom bank: murphy_confirmation (Murphy, ch. 2 / 7 / 18).
+# Frozen 2026-12-09 before any number below was computed. Registering this file
+# locks its hash; any edit after that is refused and needs a new id.
+id: SL-murphy-breadth-confirmation
+title: >-
+  SPY's forward 20-session return is lower after a breadth divergence: SPY at a
+  20-day closing high while IWM's 20-day return is at or below zero
+drafted_by: llm
+registered: 2026-12-09
+rationale: >-
+  Murphy's confirmation principle says a move few participants join is a move
+  few believe in; the wisdom bank lists "skip swing entries when breadth
+  diverges from the S&P" as the natural test. Small caps (IWM) stand in for
+  breadth because the advance-decline line is not in the store. This is a
+  market-timing claim, so it is tested as one: forward SPY returns after
+  divergence days against every other day, not as a stock entry. PRIOR: the
+  research queue (DORADO, run 2026-12-09) puts the technical_entry block at
+  5 tested, 0 wins, probability of success 5.6%, verdict ABANDON BLOCK unless
+  an adopted edge is worth at least 16x a test's cost. It is run anyway at the
+  operator's request, as one more trial counted against every later result.
+  Divergence days cluster, so the independent sample is the number of
+  episodes, not days; the gate refuses fewer than min_episodes.
+prediction: >-
+  Over 2016-2022, the mean forward 20-session SPY return (next open to the
+  20th close) on divergence days is below the mean on all other days, by more
+  than the 15 bps a switch to cash costs plus 10 bps. 10 sessions is reported
+  and counted in the multiple-testing family but does not decide the gate.
+  2023-2025 is out of sample and only reported.
+design:
+  kind: market_timing
+  traded: SPY
+  conditions:
+    - {symbol: SPY, feature: closing_high, lookback: 20, op: ">=", threshold: 0}
+    - {symbol: IWM, feature: return, lookback: 20, op: "<=", threshold: 0}
+  horizons: [20, 10]
+  direction: lower
+periods:
+  discovery: {start: 2016-01-01, end: 2022-12-31}
+  out_of_sample: {start: 2023-01-01, end: 2025-12-31}
+costs:
+  model: flat
+  source: "mac/cost_model.py COST_LADDER, mega-liquid rung (ADV > $100M): 15 mid / 20 pessimistic"
+  round_trip_bps: 15
+  stress_round_trip_bps: 20
+tests:
+  bootstrap_resamples: 5000
+  permutation_draws: 2000
+  seed: 20261209
+  oos_alpha: 0.10
+thresholds:
+  alpha: 0.05
+  min_net_edge_bps: 10
+  placebo_percentile: 0.95
+  min_group_dates: 30
+  min_episodes: 10

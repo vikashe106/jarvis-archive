@@ -1,0 +1,193 @@
+# ===========================================================================
+# JARVIS HARD RISK POLICY
+#
+# This file is the deterministic risk envelope for the entire system.
+#
+#   - Strategies may NOT edit it.
+#   - Models may NOT edit it.
+#   - The LLM may NOT edit it.
+#   - Only the human operator may raise a hard limit, by hand, deliberately.
+#
+# JARVIS may tighten these values at runtime (a circuit breaker reducing
+# exposure is a success, not a failure). It may never loosen them.
+#
+# Values are calibrated for a small account (~$1.5k at time of writing) on a
+# consumer brokerage with no shorting and no options. Revisit deliberately if
+# capital changes materially.
+# ===========================================================================
+
+version: 1
+last_modified_by: operator
+notes: >
+  Initial policy, Phase 0. Percentages are fractions of total account value
+  unless stated otherwise. Absolute floors exist because percentage limits
+  become meaningless on a small account.
+
+# --- Per-trade risk --------------------------------------------------------
+per_trade:
+  # Maximum loss, as a fraction of account value, if the stop is hit.
+  max_risk_pct: 0.010
+  # Never risk less than this in absolute terms or the position is noise.
+  min_position_notional_usd: 25.00
+  # No single new position may exceed this fraction of the account.
+  max_position_pct: 0.150
+  # Reject a trade whose expected edge does not clear costs by this margin.
+  min_expected_edge_bps: 15.0
+  # Minimum reward-to-risk for a new entry.
+  min_reward_risk_ratio: 1.5
+
+# --- Portfolio-level limits ------------------------------------------------
+portfolio:
+  max_open_positions: 8
+  max_gross_exposure_pct: 0.95
+  max_net_exposure_pct: 0.95
+  max_sector_pct: 0.35
+  max_industry_pct: 0.25
+  max_correlation_cluster_pct: 0.40
+  # Correlation above which two names count as the same bet.
+  correlation_cluster_threshold: 0.75
+  max_portfolio_beta: 1.30
+  # Leveraged and inverse ETFs decay by construction; cap them tightly.
+  max_leveraged_etf_pct: 0.10
+  min_cash_pct: 0.05
+
+# --- Loss limits and drawdown ---------------------------------------------
+# Breaching any of these trips a circuit breaker that blocks NEW risk.
+# It does not liquidate: forced liquidation is a separate, tested policy.
+loss_limits:
+  max_daily_loss_pct: 0.030
+  max_weekly_loss_pct: 0.060
+  max_drawdown_pct: 0.150
+  # Consecutive losing trades before the strategy is paused for review.
+  max_consecutive_losses: 5
+
+# --- Liquidity and execution quality --------------------------------------
+liquidity:
+  # Reject entries when the spread is wider than this. Extended-hours spreads
+  # routinely blow through this, which is the intended effect.
+  max_spread_bps: 50.0
+  # Do not take more than this fraction of recent average dollar volume.
+  max_pct_of_avg_dollar_volume: 0.010
+  min_avg_dollar_volume_usd: 5000000
+  min_price_usd: 3.00
+  # Depth within this band of the touch must cover the order.
+  depth_band_pct: 0.005
+
+# --- Data freshness gates --------------------------------------------------
+freshness:
+  max_quote_age_seconds: 15
+  max_portfolio_age_seconds: 120
+  max_regime_age_seconds: 3600
+  # Refuse to trade if the local clock disagrees with the broker by more.
+  max_clock_drift_seconds: 30
+
+# --- Broker and account constraints ---------------------------------------
+# Verified against the Robinhood agentic MCP surface. See
+# docs/ROBINHOOD_CAPABILITIES.md.
+broker:
+  # Agentic accounts cannot short. Long-only is a constraint, not a preference.
+  allow_short_selling: false
+  # Options, crypto, futures and event contracts are app-only via MCP.
+  allow_options: false
+  allow_crypto: false
+  # Pattern Day Trader: a margin account under $25k is limited to 3 day trades
+  # per rolling 5 business days. Conservative until verified on this account.
+  pdt_enabled: true
+  pdt_equity_threshold_usd: 25000
+  max_day_trades_per_5_business_days: 3
+  # Fractional orders are market-only and regular-hours only, so a fractional
+  # position CANNOT carry a broker-side protective stop. Require whole shares
+  # whenever the strategy depends on a resting stop.
+  require_whole_shares_when_stop_required: true
+  # Extended and overnight sessions accept limit orders only.
+  # Enforced structurally, not by reading this flag: SESSION_ORDER_TYPES in
+  # jarvis/core/orders.py permits only LIMIT outside regular hours, so an
+  # extended-hours market order cannot be constructed at all. Setting this to
+  # false would therefore change nothing, and a test asserts the two agree so
+  # the mismatch cannot go unnoticed. A market order into a pre-market book can
+  # fill an arbitrary distance from the last print; that is not a preference.
+  extended_hours_limit_orders_only: true
+
+# --- Session policy --------------------------------------------------------
+sessions:
+  # Sessions in which NEW entries may be opened.
+  allow_entries: [regular]
+  # Sessions in which exits may be attempted (limit orders outside regular).
+  allow_exits: [regular, pre_market, after_hours]
+  # Do not open new positions in the first/last minutes; opening auctions and
+  # closing imbalances produce prices that backtests never modelled.
+  no_entry_first_minutes: 5
+  no_entry_last_minutes: 10
+
+# --- Event and news risk ---------------------------------------------------
+events:
+  # Block new entries this long before a scheduled earnings report, unless the
+  # strategy is explicitly an earnings strategy.
+  block_entry_hours_before_earnings: 24
+  # An unverified high-severity story blocks new exposure in the affected name.
+  block_on_unverified_high_severity: true
+  # Refuse an entry whose intended holding period contains a scheduled report.
+  #
+  # This is the check that actually bites. Measured against the live broker
+  # calendar on 2026-09-05, the 24h rule above refuses 0.0% of the 3,618-name
+  # liquid universe, because a report scheduled after tomorrow's close is 25
+  # hours away and a swing position entered today is held straight through it.
+  #
+  # The cost is real and seasonal: at a 10-day horizon this refuses ~0.8% of the
+  # universe off-season and 8-38% during peak reporting season; at 20 days it
+  # reaches ~50% in season.
+  #
+  # MEASURED PRICE, on 65,575 matched pairs over five years (the same symbol
+  # holding a 10-session window that spans its report, against one that does
+  # not). This limit is NOT free, and the operator should decide knowing that:
+  #
+  #   gives up  nothing a long-only account could have captured. The +44bps
+  #             announcement premium measured against the same name 30 sessions
+  #             earlier does NOT survive against SPY: +16.5bps at t=0.72, which
+  #             is -5.1bps net of costs, and a placebo on unrelated dates pays
+  #             MORE (+30.8bps). Ten of 1,167 dates carry the whole effect.
+  #             The premium is measurable within a name and not capturable by
+  #             an account that can only hold the name or the benchmark.
+  #   buys      1.67x lower probability of a -10% move, and a materially worse
+  #             intra-hold drawdown avoided: P(mark below -20%) falls from 9.0%
+  #             to 3.7%.
+  #
+  # The default is `true` and, unlike when it was first set, there is no
+  # trade-off to weigh: the limit avoids a measurable tail (1.67x the chance of
+  # a -10% move) and forgoes no return this account could have earned. What
+  # looked like a judgement call is simply the right setting.
+  #
+  # Two earlier claims did not survive checking and are withdrawn. The return
+  # distribution is not 1.39x wider -- admitting names that later left the
+  # universe puts the ratio at 0.98x. And the +44bps premium is not a cost of
+  # this limit, per the SPY comparison above. The tail effect is robust; the
+  # variance and premium effects are not.
+  block_earnings_inside_holding_period: true
+  # Cap on the horizon this check will honour, so a malformed signal horizon
+  # cannot blacklist the entire universe.
+  max_earnings_horizon_days: 20
+
+# --- Cost model (used by sizing and by every backtest) ---------------------
+# Deliberately pessimistic. Underestimating costs is the most common way a
+# backtest lies.
+costs:
+  commission_per_trade_usd: 0.00
+  # SEC + FINRA TAF on sells, approximate, in basis points of notional.
+  regulatory_fee_sell_bps: 2.5
+  # Assumed slippage as a fraction of the quoted spread, per side.
+  slippage_spread_fraction: 0.5
+  # Extra slippage in bps applied outside regular hours.
+  extended_hours_slippage_bps: 25.0
+  # Market-impact coefficient applied to (order size / avg dollar volume).
+  impact_coefficient: 0.10
+
+# --- Kill switch behaviour -------------------------------------------------
+kill_switch:
+  # On trip: stop new entries, cancel JARVIS's own resting entry orders.
+  cancel_open_entry_orders: true
+  # Never auto-cancel protective stops: removing protection during a shock is
+  # the opposite of risk management.
+  cancel_protective_orders: false
+  # Never auto-liquidate. Requires a separate, explicitly tested policy.
+  liquidate_positions: false
+  continue_monitoring: true

@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="jv-token" content="__TOKEN__">
+<meta name="theme-color" content="#0b0f14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="JARVIS">
+<title>JARVIS</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/app.css?v=__V__">
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+<header class="top">
+  <button class="iconbtn only-mobile" id="navtoggle" aria-label="Menu">☰</button>
+  <div class="brand"><span class="logo">◆</span> JARVIS</div>
+  <form id="searchform" class="search" role="search">
+    <input id="search" placeholder="Search any ticker…  (e.g. NVDA)" autocomplete="off" spellcheck="false" aria-label="Search ticker">
+  </form>
+  <div class="status">
+    <span id="mktpill" class="pill">—</span>
+    <span id="clock" class="mono muted"></span>
+    <span id="livedot" class="dot" title="Live connection"></span>
+    <button class="iconbtn" id="themetoggle" aria-label="Toggle theme">◐</button>
+  </div>
+</header>
+<div class="tape" aria-label="Market ticker"><div class="tape-track" id="tape"></div></div>
+
+<div class="shell">
+<nav class="side" id="side">
+  <a data-view="overview" class="on"><i>▦</i><span>Overview</span></a>
+  <a data-view="markets"><i>◷</i><span>Markets</span></a>
+  <a data-view="news"><i>☰</i><span>News</span></a>
+  <a data-view="screener"><i>⌕</i><span>Screener</span></a>
+  <a data-view="chats"><i>✦</i><span>Chats</span></a>
+  <div class="navsep">Jarvis</div>
+  <a data-view="map"><i>◈</i><span>Map</span></a>
+  <div class="navsep">Portfolios</div>
+  <a data-view="real"><i>$</i><span>Real money</span></a>
+  <a data-view="paper"><i>◎</i><span>Paper book</span></a>
+  <div class="navsep">Research</div>
+  <a data-view="backtest"><i>↺</i><span>Backtest</span></a>
+  <a data-view="research"><i>✎</i><span>Research</span></a>
+  <a data-view="controls"><i>⚙</i><span>Controls</span></a>
+  <div class="credit">Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts™. Data: Webull, Alpaca, Massive, Finnhub, FMP, Alpha Vantage, Twelve Data, FRED.</div>
+</nav>
+
+<main id="main">
+<div id="offlinebar" class="verdict warn" hidden></div>
+<div id="healthbar" class="verdict warn" hidden></div>
+
+<!-- ============================== OVERVIEW -->
+<section class="view" id="v-overview">
+  <div class="grid charts3" id="ovcharts"></div>
+  <div class="grid kpis" id="ovkpis"></div>
+  <div class="grid two">
+    <div class="card"><div class="cardhead"><h3>Sectors</h3><div class="seg" id="heatseg"><button data-p="day" class="on">1D</button><button data-p="month">1M</button><button data-p="ytd">YTD</button><button data-p="year">1Y</button></div></div><div class="heat" id="heat"></div></div>
+    <div class="card"><div class="cardhead"><h3>Movers</h3><div class="seg" id="moverseg"><button data-k="gainers" class="on">Gainers</button><button data-k="losers">Losers</button><button data-k="actives">Active</button></div></div><div id="ovmovers"></div></div>
+  </div>
+  <div class="card"><div class="cardhead"><h3>Market headlines</h3><a class="link" data-go="news">All news →</a></div><div id="ovnews"></div></div>
+</section>
+
+<!-- ============================== MARKETS -->
+<section class="view" id="v-markets" hidden>
+  <div class="grid kpis" id="mkpis"></div>
+  <div class="card"><div class="cardhead"><h3>Macro dashboard</h3><span class="muted small">FRED · change vs 1 month and 1 year</span></div><div class="macro" id="macro"></div></div>
+  <div class="grid two">
+    <div class="card"><div class="cardhead"><h3>Market regime</h3></div><div id="regime"></div></div>
+    <div class="card"><div class="cardhead"><h3>Earnings · your holdings, next 14 days</h3></div><div id="earn"></div></div>
+  </div>
+  <div class="card"><div class="cardhead"><h3>APEX conviction · top 25</h3><span class="muted small" id="apexasof"></span></div>
+    <div class="tablewrap"><table class="t"><thead><tr><th>#</th><th>Symbol</th><th>Sector</th><th class="r">Conviction</th><th></th><th>Held</th></tr></thead><tbody id="apex"></tbody></table></div>
+    <p class="note">A ranking of evidence, not a forecast. H-ac7f073b6c: the top 10 did not beat random names historically (p = 0.31).</p></div>
+  <div class="card"><div class="cardhead"><h3>Free data sources</h3><span class="muted small">calls used against each free limit</span></div><div class="tablewrap" id="sources"></div></div>
+</section>
+
+<!-- ============================== NEWS -->
+<section class="view" id="v-news" hidden>
+  <div class="cardhead"><div class="seg big" id="newsseg"><button data-n="market" class="on">Market &amp; macro</button><button data-n="holdings">My holdings</button></div>
+    <input id="nfilter" class="inp" placeholder="Filter by ticker or word"></div>
+  <div class="grid kpis" id="newskpis"></div>
+  <div class="card"><div id="newslist"></div><p class="note" id="newssrc"></p></div>
+</section>
+
+<!-- ============================== SCREENER -->
+<section class="view" id="v-screener" hidden>
+  <div class="card"><div class="cardhead"><h3>Stock screener</h3><span class="muted small">JARVIS's own data on the full universe · no API calls</span></div>
+  <div class="form">
+    <label>P/E max<input id="s_pe_max" class="inp" placeholder="20"></label>
+    <label>ROE min %<input id="s_roe_min" class="inp" placeholder="15"></label>
+    <label>Rev growth min %<input id="s_growth_min" class="inp"></label>
+    <label>Debt/equity max<input id="s_de_max" class="inp"></label>
+    <label>Volatility max %<input id="s_vol_max" class="inp"></label>
+    <label>Price min $<input id="s_price_min" class="inp" value="5"></label>
+    <label>Conviction min<input id="s_conv_min" class="inp"></label>
+    <label>Trend<select id="s_trend" class="inp"><option value="">any</option><option value="above">above 200-day</option><option value="below">below 200-day</option></select></label>
+    <label>Sector<input id="s_sector" class="inp" list="s_sectors"><datalist id="s_sectors"></datalist></label>
+    <label>Sort<select id="s_sort" class="inp"><option value="conviction">conviction</option><option value="pe">P/E (low first)</option><option value="roe">ROE</option><option value="growth">revenue growth</option><option value="vs_sma200">vs 200-day</option><option value="volatility">volatility (low first)</option></select></label>
+    <label class="check"><input type="checkbox" id="s_us" checked> US filers only</label>
+    <button class="btn" id="s_run">Screen</button><span id="s_status" class="muted small"></span>
+  </div></div>
+  <div class="card"><div class="tablewrap"><table class="t"><thead><tr><th>Symbol</th><th>Sector</th><th class="r">Conviction</th><th class="r">P/E</th><th class="r">ROE</th><th class="r">Margin</th><th class="r">Rev growth</th><th class="r">D/E</th><th class="r">vs 200d</th><th class="r">Vol</th><th class="r">Price</th></tr></thead><tbody id="s_rows"><tr><td colspan="11" class="muted">Set filters and press Screen. The first screen of the day takes ~30 s to load the universe.</td></tr></tbody></table></div>
+  <p class="note">A screen is a filter, not a signal. Multi-class names (IBKR, KNTK…) can show misleadingly low P/E: their share count is understated.</p></div>
+</section>
+
+<!-- ============================== REAL MONEY -->
+<section class="view" id="v-real" hidden>
+  <div class="verdict" id="smaline" hidden></div>
+  <div class="card" id="taxcard" hidden><div class="cardhead"><h3>Before you sell at a loss: wash-sale check</h3><span class="muted small" id="taxmeta"></span></div>
+    <div id="tax"></div><p class="note" id="taxnote"></p></div>
+  <div class="card">
+    <div class="cardhead"><div><h3>My money</h3><div class="pnlhead"><span class="mono big" id="pnlval">—</span><span id="pnlchg" class="mono"></span></div></div>
+      <div class="seg" id="pnlbroker" style="margin-right:8px"><button data-b="all" class="on">Both</button><button data-b="robinhood">Robinhood</button><button data-b="fidelity">Fidelity</button></div><div class="seg" id="pnlrange"><button data-r="1D">1D</button><button data-r="1W">1W</button><button data-r="1M" class="on">1M</button><button data-r="3M">3M</button><button data-r="YTD">YTD</button><button data-r="1Y">1Y</button><button data-r="ALL">ALL</button></div></div>
+    <div class="chart tall" id="pnlchart"></div>
+    <div class="cardhead" style="margin-top:12px"><h3 id="pnlbarstitle">Daily P&amp;L</h3><span class="muted small" id="pnlstats"></span></div>
+    <div class="chart" id="pnlbars"></div>
+    <label class="small muted" style="display:inline-flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="pnlest"> Show estimate before recording began (assumes today's holdings — misleading for recent purchases)</label>
+    <p class="note" id="pnlnote"></p>
+  </div>
+  <div class="grid kpis" id="rkpis"></div>
+  <div id="rnotes"></div>
+  <div id="raccts"></div>
+  <p class="note">Read-only: this page cannot trade these accounts. Account numbers are masked. Fidelity quantities are as of your latest Positions download.</p>
+</section>
+
+<!-- ============================== PAPER -->
+<section class="view" id="v-paper" hidden>
+  <div class="card">
+    <div class="cardhead"><div><h3>Head to head</h3><div class="muted small" id="cmpsince"></div></div>
+      <div class="legend small"><span class="lg" style="--c:var(--accent)">APEX (value picks)</span><span class="lg" style="--c:var(--warn)">AI &amp; semis basket</span><span class="lg" style="--c:var(--muted)">SPY</span></div></div>
+    <div class="grid kpis" id="cmpret"></div>
+    <div class="chart" id="cmpchart"></div>
+    <p class="note">Both books use the same runner, sizing, stops, targets, time stops and risk limits; only the stock selection differs. All lines are 100 when the younger book started.</p>
+  </div>
+  <div class="seg" id="psleeve" style="margin:4px 0 10px"><button data-s="apex" class="on">APEX book</button><button data-s="ai">AI &amp; semis book</button></div>
+  <div class="grid kpis" id="pkpis"></div>
+  <div class="card"><div class="cardhead"><h3>Paper book vs SPY</h3><span class="muted small">both rebased to 100</span></div><div class="chart tall" id="pchart"></div></div>
+  <div class="card"><div class="cardhead"><h3>What the APEX score is made of</h3><span class="muted small" id="pwhymeta"></span></div>
+    <div class="verdict warn" id="pwhystatus"></div>
+    <div id="pwhy"><div class="muted">Loading scores (the first load of the day takes ~30 s)…</div></div>
+    <p class="note">Each factor is scored 0–1; its contribution is value × weight over the weights that had data. A missing factor is left out and the score shrunk toward neutral, never filled in.</p></div>
+  <div class="card" id="pfeascard" hidden><div class="cardhead"><h3>At your real size</h3><span class="muted small" id="pfeasmeta"></span></div>
+    <div id="pfeas"></div>
+    <p class="note">The same weights in the account this strategy could actually trade (Robinhood Agentic), in whole shares: fractional shares cannot carry a broker-side stop. A position that rounds to 0 shares cannot be built there, so its paper P&amp;L is not something you could have earned.</p></div>
+  <div class="card"><div class="cardhead"><h3>Positions</h3><span class="muted small" id="pmeta"></span></div><div class="tablewrap"><table class="t"><thead><tr><th>Symbol</th><th class="r">Shares</th><th class="r">Avg cost</th><th class="r">Price</th><th class="r">Today</th><th class="r">Value</th><th class="r">P&amp;L</th><th class="r">R</th><th>Stop → target</th></tr></thead><tbody id="ppos"></tbody></table></div></div>
+  <div class="card"><div class="cardhead"><h3 id="pcardtitle">Scorecard — is APEX working?</h3></div><div id="pverdict" class="verdict"></div><div class="grid kpis" id="pcard"></div></div>
+  <div class="card"><div class="cardhead"><h3>Open orders</h3></div><div id="porders"></div></div>
+  <p class="note" id="pnote">Simulated money in Webull's sandbox. H-ac7f073b6c found this rule did not beat random names historically; read the P&amp;L as a shadow record.</p>
+</section>
+
+<!-- ============================== BACKTEST -->
+<section class="view" id="v-backtest" hidden>
+  <div class="verdict warn">Exploratory. Every run is logged and counted. A good-looking result is a reason to pre-register a proper test, not evidence of an edge.</div>
+  <div class="card"><div class="form">
+    <label>Test<select id="bkind" class="inp"><option value="sma200">200-day trend filter vs buy &amp; hold</option><option value="compare">Buy &amp; hold comparison</option><option value="leverage">Leveraged ETF: underlying vs daily-reset drag</option></select></label>
+    <label id="lsym">Symbol<input id="bsym" class="inp" value="SPY"></label>
+    <label id="lsyms" hidden>Symbols<input id="bsyms" class="inp" value="SPY,QQQ,IWM"></label>
+    <label id="letf" hidden>Leveraged ETF<input id="betf" class="inp" value="TQQQ"></label>
+    <label id="lund" hidden>Underlying<input id="bund" class="inp" value="CRWV"></label>
+    <label id="llev" hidden>Leverage<input id="blev" class="inp" value="2"></label>
+    <label>Start<input id="bstart" class="inp" type="date" value="2016-01-01"></label>
+    <button class="btn" id="brun">Run</button><span id="bstatus" class="muted small"></span>
+  </div></div>
+  <div id="bout"></div>
+</section>
+
+<!-- ============================== MAP -->
+<section class="view" id="v-map" hidden>
+  <div class="grid kpis" id="mapkpis"></div>
+  <div id="mapissues"></div>
+  <div class="cardhead maptools">
+    <div class="seg big" id="mapfilter"><button data-f="all" class="on">All</button><button data-f="live">In use</button><button data-f="attention">Needs attention</button><button data-f="retired">Retired</button></div>
+    <span class="maptools-r"><input id="mapq" class="inp" placeholder="Find a wing or file" autocomplete="off"><button class="btn" id="mapcreate">＋ Create</button></span>
+  </div>
+  <div class="card" id="mapnew" hidden>
+    <div class="cardhead"><h3>Add to JARVIS</h3><button class="iconbtn" id="mapnewclose" aria-label="Close">✕</button></div>
+    <div class="mapform">
+      <label>What do you want to build or change?<textarea id="mapidea" class="inp" rows="3" placeholder="e.g. Flag when a held name reports earnings inside its holding window"></textarea></label>
+      <label>Which wing does it extend?<select id="mapwing" class="inp"></select></label>
+      <label id="mapwhyl" hidden>Why does no existing wing fit?<input id="mapwhy" class="inp" placeholder="One sentence"></label>
+      <div class="btnrow"><button class="btn" id="mapplan">✦ Plan it with JARVIS</button><span class="muted small" id="mapnewmsg"></span></div>
+    </div>
+    <p class="note">JARVIS proposes a plan first and waits for your go-ahead. New code goes into the wing you pick, so nothing ends up orphaned.</p>
+  </div>
+  <div class="card" id="mapdetail" hidden></div>
+  <div class="card"><div class="cardhead"><h3>How a stock moves through JARVIS</h3><span class="muted small" id="mapmeta"></span></div>
+    <div class="pipe" id="mappipe"></div>
+    <div class="maplegend small" id="maplegend"></div></div>
+  <div class="card"><div class="cardhead"><h3>Research track and platform</h3><span class="muted small">where edges are tested, and what keeps it all running</span></div>
+    <div id="mapside"></div></div>
+  <p class="note">Built from <span class="mono">jarvis_map.yaml</span>, checked against the code by <span class="mono">scripts/build_jarvis_map.py</span>. Every module belongs to exactly one wing; click a wing to work on it.</p>
+</section>
+
+<!-- ============================== RESEARCH -->
+<section class="view" id="v-research" hidden>
+  <div class="grid kpis" id="rsk"></div>
+  <div class="card"><div class="cardhead"><h3>Weekly paper review</h3><span class="muted small" id="rrevwhen"></span></div>
+    <div id="rrev" class="md"></div>
+    <p class="note">Runs Fridays after the close. It may pause a book's new entries on a failure line fixed in advance, and propose hypotheses to test. It never changes a strategy.</p></div>
+  <div class="card"><div class="cardhead"><h3>Hypotheses</h3><span class="muted small">every trial, including rejections · click a row for its conclusion</span></div><div class="tablewrap"><table class="t"><thead><tr><th>Registered</th><th>ID</th><th>Status</th><th>Family</th><th>Statement</th></tr></thead><tbody id="rhyp"></tbody></table></div></div>
+  <div class="card"><div class="cardhead"><h3>Research ledger</h3></div><div class="tablewrap"><table class="t"><thead><tr><th>Date</th><th>Type</th><th>Verdict</th><th>Hypothesis</th></tr></thead><tbody id="rled"></tbody></table></div></div>
+</section>
+
+<!-- ============================== CONTROLS -->
+<section class="view" id="v-controls" hidden>
+  <div class="verdict info">Controls act on the PAPER book and on JARVIS's own jobs. None of them can touch a real-money account.</div>
+  <div class="card"><div class="cardhead"><h3>Actions</h3></div><div class="btnrow" id="cbtns"></div></div>
+  <div class="card"><div class="cardhead"><h3>Scheduled tasks</h3></div><div class="tablewrap"><table class="t"><thead><tr><th>Task</th><th>State</th><th>Last run</th><th>Next run</th><th class="r">Result</th></tr></thead><tbody id="ctasks"></tbody></table></div></div>
+  <div class="card"><div class="cardhead"><h3>Job output</h3><span class="muted small" id="cjobname"></span></div><pre id="cjob" class="console">No job run yet.</pre></div>
+</section>
+
+<!-- ============================== CHATS -->
+<section class="view" id="v-chats" hidden>
+  <div class="cardhead"><h3 style="font-size:15px">Your conversations with JARVIS</h3>
+    <span style="display:flex;gap:8px"><input id="chatsearch" class="inp" placeholder="Search all chats"><button class="btn" id="chatsnew">✦ New chat</button></span></div>
+  <div class="verdict info small">Every chat is saved on your PC, from the desktop or your phone. Open one to read it and keep going where you left off. Ask JARVIS to build or change this app too: it reads <span class="mono">docs/WEB_APP.md</span>, makes the change, commits it, and restarts safely with automatic rollback.</div>
+  <div id="chatlist" class="chatlist"></div>
+</section>
+
+<!-- ============================== SYMBOL -->
+<section class="view" id="v-symbol" hidden>
+  <div class="symhead" id="symhead"></div>
+  <div class="card"><div class="cardhead"><div class="seg" id="symrange"></div><span class="muted small" id="symchartmeta"></span></div><div class="chart tall" id="symchart"></div></div>
+  <div class="grid kpis" id="symfund"></div>
+  <div class="card"><div class="cardhead"><h3>News</h3></div><div id="symnews"></div></div>
+</section>
+
+</main>
+</div>
+
+<button id="chatbtn" class="fab">✦ Ask JARVIS</button>
+<aside id="chat" hidden>
+  <div class="chathead"><strong id="chattitle">✦ Ask JARVIS</strong><span><button id="chathistbtn" class="btn ghost small">History</button><button id="chatnew" class="btn ghost small">New</button><button id="chatwide" class="iconbtn" aria-label="Expand" title="Expand">⤢</button><button id="chatclose" class="iconbtn" aria-label="Close">✕</button></span></div>
+  <div id="chathist" hidden><input id="chathistq" class="inp" placeholder="Search chats" style="width:100%"><div id="chathistlist"></div></div>
+  <div id="chatlog"></div>
+  <form id="chatform"><textarea id="chatin" rows="2" placeholder="e.g. What's driving the market today?"></textarea><button class="btn" id="chatsend">Send</button></form>
+</aside>
+<div id="toast" hidden></div>
+<script src="/static/app.js?v=__V__"></script>
+<script>
+if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+</script>
+</body>
+</html>

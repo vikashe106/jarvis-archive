@@ -1,0 +1,552 @@
+<title>Ten Names From the Filings</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+<style>
+  :root {
+    --paper:      #F4F5F2;
+    --raised:     #FBFCFA;
+    --ink:        #1B1F1D;
+    --muted:      #6B726D;
+    --rule:       #DDE0DA;
+    --rule-firm:  #C3C8BF;
+    --accent:     #1F6F5C;
+    --accent-soft:#E4EFEA;
+    --warn:       #A8741A;
+    --warn-soft:  #F6EEDD;
+    --stop:       #9E3B32;
+    --stop-soft:  #F5E6E4;
+    --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+    --body: "Source Serif 4", Georgia, "Times New Roman", serif;
+    --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  :root:not([data-theme="light"]) {
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper:      #141816;
+      --raised:     #1C211E;
+      --ink:        #E6E9E4;
+      --muted:      #97A09A;
+      --rule:       #2A302C;
+      --rule-firm:  #3B433D;
+      --accent:     #6FBFA5;
+      --accent-soft:#1B2B26;
+      --warn:       #D6A44E;
+      --warn-soft:  #2B2418;
+      --stop:       #D98078;
+      --stop-soft:  #2E1E1C;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper:      #141816;
+    --raised:     #1C211E;
+    --ink:        #E6E9E4;
+    --muted:      #97A09A;
+    --rule:       #2A302C;
+    --rule-firm:  #3B433D;
+    --accent:     #6FBFA5;
+    --accent-soft:#1B2B26;
+    --warn:       #D6A44E;
+    --warn-soft:  #2B2418;
+    --stop:       #D98078;
+    --stop-soft:  #2E1E1C;
+    color-scheme: dark;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--body);
+    font-size: 17px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 1040px;
+    margin: 0 auto;
+    padding: 0 28px 96px;
+  }
+  .measure { max-width: 68ch; }
+
+  /* ---------- masthead ---------- */
+  header.masthead {
+    padding: 64px 0 34px;
+    border-bottom: 2px solid var(--ink);
+    margin-bottom: 34px;
+  }
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin: 0 0 18px;
+  }
+  h1 {
+    font-family: var(--display);
+    font-weight: 700;
+    font-size: clamp(38px, 6.4vw, 62px);
+    line-height: 1.02;
+    letter-spacing: -.024em;
+    margin: 0 0 20px;
+    text-wrap: balance;
+  }
+  .standfirst {
+    font-size: 20px;
+    line-height: 1.5;
+    color: var(--ink);
+    margin: 0;
+    max-width: 60ch;
+  }
+  .dateline {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-top: 24px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 22px;
+  }
+  .dateline b { color: var(--ink); font-weight: 600; }
+
+  /* ---------- verdict panel ---------- */
+  .verdict {
+    background: var(--accent-soft);
+    border-left: 3px solid var(--accent);
+    padding: 24px 26px;
+    margin: 0 0 44px;
+  }
+  .verdict h2 {
+    font-family: var(--display);
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: .01em;
+    margin: 0 0 12px;
+  }
+  .verdict p { margin: 0 0 12px; font-size: 16.5px; }
+  .verdict p:last-child { margin-bottom: 0; }
+
+  /* ---------- section rhythm ---------- */
+  section { margin-bottom: 60px; }
+  h2.sec {
+    font-family: var(--display);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--rule);
+  }
+  h3.lede {
+    font-family: var(--display);
+    font-size: clamp(23px, 3vw, 30px);
+    font-weight: 600;
+    letter-spacing: -.014em;
+    line-height: 1.18;
+    margin: 22px 0 16px;
+    text-wrap: balance;
+  }
+  p { margin: 0 0 17px; }
+  a { color: var(--accent); }
+
+  /* ---------- tables ---------- */
+  .scroller {
+    overflow-x: auto;
+    margin: 26px 0 10px;
+    border: 1px solid var(--rule);
+    background: var(--raised);
+  }
+  table { border-collapse: collapse; width: 100%; font-family: var(--mono); }
+  th, td {
+    padding: 9px 12px;
+    text-align: right;
+    font-size: 12.5px;
+    white-space: nowrap;
+    border-bottom: 1px solid var(--rule);
+    font-variant-numeric: tabular-nums;
+  }
+  th {
+    font-weight: 600;
+    font-size: 10.5px;
+    letter-spacing: .07em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-bottom: 1px solid var(--rule-firm);
+    position: sticky; top: 0;
+    background: var(--raised);
+  }
+  td.sym, th.sym { text-align: left; font-weight: 600; font-size: 13px; }
+  td.rk, th.rk { text-align: right; color: var(--muted); width: 34px; }
+  td.txt, th.txt { text-align: left; white-space: normal; font-family: var(--body); font-size: 14px; line-height: 1.45; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--accent-soft); }
+  .pos { color: var(--accent); }
+  .neg { color: var(--stop); }
+  .flag {
+    color: var(--warn);
+    font-weight: 600;
+    cursor: help;
+  }
+  caption {
+    caption-side: bottom;
+    text-align: left;
+    font-family: var(--body);
+    font-size: 14px;
+    color: var(--muted);
+    padding: 14px 2px 0;
+    line-height: 1.5;
+  }
+
+  /* ---------- name notes ---------- */
+  .names { display: flex; flex-direction: column; gap: 0; margin-top: 26px; }
+  .name {
+    display: grid;
+    grid-template-columns: 92px 1fr;
+    gap: 22px;
+    padding: 20px 0;
+    border-bottom: 1px solid var(--rule);
+    align-items: start;
+  }
+  .name:last-child { border-bottom: none; }
+  .name .tick {
+    font-family: var(--mono);
+    font-weight: 600;
+    font-size: 16px;
+    letter-spacing: -.01em;
+  }
+  .name .tick span {
+    display: block;
+    font-weight: 400;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 3px;
+    letter-spacing: 0;
+  }
+  .name p { margin: 0; font-size: 16px; }
+  .name .why { color: var(--muted); font-size: 14.5px; margin-top: 7px; font-family: var(--mono); }
+
+  /* ---------- funnel ---------- */
+  .funnel { margin-top: 24px; border-top: 1px solid var(--rule-firm); }
+  .step {
+    display: grid;
+    grid-template-columns: 78px 1fr 62px;
+    gap: 18px;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--rule);
+    align-items: baseline;
+  }
+  .step .n {
+    font-family: var(--mono);
+    font-size: 17px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .step .lab { font-size: 15.5px; }
+  .step .cut {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    text-align: right;
+    color: var(--stop);
+    font-variant-numeric: tabular-nums;
+  }
+  .step.final { border-bottom: none; }
+  .step.final .n { color: var(--accent); font-size: 20px; }
+
+  /* ---------- callout ---------- */
+  .callout {
+    border: 1px solid var(--rule-firm);
+    border-left: 3px solid var(--warn);
+    background: var(--warn-soft);
+    padding: 22px 24px;
+    margin: 26px 0;
+  }
+  .callout h4 {
+    font-family: var(--display);
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0 0 10px;
+    letter-spacing: .005em;
+  }
+  .callout p { margin: 0 0 12px; font-size: 16px; }
+  .callout p:last-child { margin-bottom: 0; }
+  .callout code, code {
+    font-family: var(--mono);
+    font-size: .875em;
+    background: var(--raised);
+    border: 1px solid var(--rule);
+    padding: 1px 5px;
+  }
+
+  .stop-note { border-left-color: var(--stop); background: var(--stop-soft); }
+
+  /* ---------- key/value strip ---------- */
+  .kv {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    margin: 26px 0;
+  }
+  .kv div { background: var(--raised); padding: 16px 18px; }
+  .kv dt {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 7px;
+  }
+  .kv dd {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 21px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.02em;
+  }
+  .kv dd small { display:block; font-family: var(--body); font-size: 13px; font-weight: 400; color: var(--muted); letter-spacing: 0; margin-top: 5px; line-height:1.4; }
+
+  ul.tight { margin: 0 0 17px; padding-left: 22px; }
+  ul.tight li { margin-bottom: 9px; }
+
+  footer {
+    border-top: 2px solid var(--ink);
+    padding-top: 22px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+
+  @media (max-width: 620px) {
+    body { font-size: 16px; }
+    .wrap { padding: 0 18px 64px; }
+    .name { grid-template-columns: 1fr; gap: 8px; }
+    .step { grid-template-columns: 62px 1fr; }
+    .step .cut { grid-column: 2; text-align: left; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+
+<div class="wrap">
+
+<header class="masthead">
+  <p class="eyebrow">JARVIS · Research note</p>
+  <h1>Ten Names From the Filings</h1>
+  <p class="standfirst">A value-and-quality screen of 483 US operating companies, built from SEC filings rather than price history — and a plain account of what a ranking like this can and cannot claim.</p>
+  <div class="dateline">
+    <span>As of <b>4 September 2026</b> (last completed session)</span>
+    <span>Universe <b>800 → 483</b></span>
+    <span>SPY <b>770.19</b></span>
+  </div>
+</header>
+
+<div class="verdict">
+  <h2>Read this before the table</h2>
+  <p>This is a <b>screen</b>, not a signal. It answers “which of these businesses are profitable, solvent and not expensive” — a question about the companies, settled by their filings. It does <b>not</b> answer “which will outperform”.</p>
+  <p>That distinction is not throat-clearing. This project has tested twenty strategy families and adopted <b>zero</b>. Point-in-time fundamentals were among them, rejected at <b>−0.04%/month, p=0.90</b>. Nothing below overturns that result, and nothing below is called an edge.</p>
+</div>
+
+<section>
+  <h2 class="sec">The list</h2>
+  <h3 class="lede">Ranked on value and quality, equally weighted</h3>
+  <p class="measure">Value is cheapness against the market price: earnings, operating cash flow, book and sales, each over market value. Quality is whether the business earns its keep: return on equity and assets, operating margin, accruals and leverage. Both legs are winsorised at the 2nd and 98th percentiles and z-scored across the 483 survivors, then averaged. Growth is reported but not scored.</p>
+
+  <div class="scroller">
+    <table>
+      <caption>E/P is trailing-twelve-month earnings over market capitalisation; OCF/P the same for operating cash flow. <span class="flag" title="Beta R-squared below 0.05">†</span> marks a beta whose R² is below 0.05 — market moves explain almost none of that stock’s returns, so the figure is a shrunk prior rather than a measured sensitivity. Five of ten carry it.</caption>
+      <thead>
+        <tr>
+          <th class="rk">#</th><th class="sym">Ticker</th><th>Close</th><th>Score</th>
+          <th>Value</th><th>Quality</th><th>Beta</th><th>E/P</th><th>OCF/P</th>
+          <th>ROE</th><th>D/E</th><th>12m</th><th class="sym">Sector</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="rk">1</td><td class="sym">CMCSA</td><td>26.49</td><td>1.36</td><td>+2.72</td><td>+0.01</td><td>0.41<span class="flag" title="R² = 0.003">†</span></td><td>21.0%</td><td>35.3%</td><td>22.3%</td><td>2.9</td><td class="neg">−7.5%</td><td class="sym">Comm. Services</td></tr>
+        <tr><td class="rk">2</td><td class="sym">UHS</td><td>169.65</td><td>1.20</td><td>+2.54</td><td>−0.14</td><td>0.48<span class="flag" title="R² = 0.008">†</span></td><td>14.4%</td><td>18.1%</td><td>19.8%</td><td>2.1</td><td class="neg">−10.4%</td><td class="sym">Healthcare</td></tr>
+        <tr><td class="rk">3</td><td class="sym">EIX</td><td>56.77</td><td>1.18</td><td>+2.42</td><td>−0.06</td><td>0.38<span class="flag" title="R² = 0.001">†</span></td><td>20.4%</td><td>26.6%</td><td>25.7%</td><td>4.4</td><td class="pos">+10.0%</td><td class="sym">Utilities</td></tr>
+        <tr><td class="rk">4</td><td class="sym">LULU</td><td>100.61</td><td>1.06</td><td>+1.71</td><td>+0.41</td><td>1.15</td><td>14.9%</td><td>15.1%</td><td>33.0%</td><td>0.8</td><td class="neg">−40.0%</td><td class="sym">Cons. Discretionary</td></tr>
+        <tr><td class="rk">5</td><td class="sym">EXE</td><td>97.91</td><td>1.05</td><td>+1.81</td><td>+0.29</td><td>0.33<span class="flag" title="R² = 0.000">†</span></td><td>7.8%</td><td>19.5%</td><td>9.3%</td><td>0.5</td><td class="pos">+4.8%</td><td class="sym">Energy</td></tr>
+        <tr><td class="rk">6</td><td class="sym">T</td><td>25.68</td><td>1.03</td><td>+2.24</td><td>−0.17</td><td>0.09<span class="flag" title="R² = 0.034">†</span></td><td>12.5%</td><td>22.9%</td><td>17.4%</td><td>3.4</td><td class="neg">−9.1%</td><td class="sym">Comm. Services</td></tr>
+        <tr><td class="rk">7</td><td class="sym">APTV</td><td>47.95</td><td>1.01</td><td>+2.14</td><td>−0.12</td><td>1.13</td><td>1.7%</td><td>21.9%</td><td>1.9%</td><td>1.1</td><td class="neg">−40.4%</td><td class="sym">Industrials</td></tr>
+        <tr><td class="rk">8</td><td class="sym">GAP</td><td>22.43</td><td>1.00</td><td>+2.31</td><td>−0.31</td><td>1.11</td><td>10.4%</td><td>16.4%</td><td>20.7%</td><td>3.3</td><td class="neg">−2.9%</td><td class="sym">Cons. Discretionary</td></tr>
+        <tr><td class="rk">9</td><td class="sym">GM</td><td>87.76</td><td>0.95</td><td>+2.38</td><td>−0.48</td><td>1.04</td><td>3.6%</td><td>34.9%</td><td>4.5%</td><td>3.5</td><td class="pos">+51.9%</td><td class="sym">Industrials</td></tr>
+        <tr><td class="rk">10</td><td class="sym">UAL</td><td>111.38</td><td>0.95</td><td>+2.29</td><td>−0.39</td><td>1.74</td><td>9.3%</td><td>23.3%</td><td>20.1%</td><td>5.1</td><td class="pos">+4.5%</td><td class="sym">Industrials</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2 class="sec">Why each one is here</h2>
+  <p class="measure">Every sentence below is a fact from the filings or the bars, not a forecast. A narrative about why a stock will rise can be written for any stock and costs nothing to be wrong about.</p>
+
+  <div class="names">
+    <div class="name">
+      <div class="tick">CMCSA<span>Comcast</span></div>
+      <div>
+        <p>The cheapest large business on the list and the only one where cheapness and quality both sit above the median. Earnings yield 21%, and operating cash flow is <em>larger</em> than earnings — $33.6bn against $20.0bn — so the cheapness is cash-backed rather than accounting.</p>
+        <p class="why">Against it: trailing earnings fell 60.7%. You are buying a declining earnings base at a low price, which is the classic value trade and the classic value trap.</p>
+      </div>
+    </div>
+    <div class="name">
+      <div class="tick">UHS<span>Universal Health</span></div>
+      <div>
+        <p>The most balanced name here: 14.4% earnings yield with revenue growing 8.9% and earnings growing 5.6%. It is the only one in the top six that is not shrinking on either line.</p>
+        <p class="why">Thinnest liquidity in the list at $135m/day, and trading 8.6% below its 200-day.</p>
+      </div>
+    </div>
+    <div class="name">
+      <div class="tick">EIX<span>Edison International</span></div>
+      <div>
+        <p>Highest return on equity of the cheap cohort at 25.7%, on a 36.7% operating margin — utility economics. Cash flow of $5.8bn covers $4.5bn of earnings.</p>
+        <p class="why">Debt/equity 4.4, and a single −23.1% day on 31 August 2026. That one session is why its beta is unmeasurable: wildfire liability is idiosyncratic risk, and it does not diversify away by being small.</p>
+      </div>
+    </div>
+    <div class="name">
+      <div class="tick">LULU<span>Lululemon</span></div>
+      <div>
+        <p>The quality name. Return on equity 33%, return on assets 18.6% — the highest in the list — on debt/equity of 0.8, the lowest. It reaches the list because the price fell 40% in a year, not because the business deteriorated much: revenue −0.2%.</p>
+        <p class="why">34.1% below its 200-day, the deepest drawdown here.</p>
+      </div>
+    </div>
+    <div class="name">
+      <div class="tick">EXE<span>Expand Energy</span></div>
+      <div>
+        <p>The strongest cash conversion on the list: operating cash flow yield 19.5% against a 7.8% earnings yield, with the lowest leverage of any name (D/E 0.5) and accruals of −9.3%.</p>
+        <p class="why">Revenue +100.2% and earnings +565.5% are the Chesapeake–Southwestern merger arithmetic, not organic growth. Treat the growth column here as meaningless.</p>
+      </div>
+    </div>
+    <div class="name">
+      <div class="tick">T<span>AT&amp;T</span></div>
+      <div>
+        <p>$40.3bn of operating cash flow against $22.0bn of earnings — a 22.9% cash yield on the market price, the third-highest here, with revenue still growing slightly.</p>
+        <p class="why">Debt/equity 3.4. The equity is a thin slice of a heavily financed asset base.</p>
+      </div>
+    </div>
+    <div class="name">
+      <div class="tick">APTV<span>Aptiv</span></div>
+      <div>
+        <p>Reaches the list almost entirely on cash: 21.9% operating cash flow yield against a 1.7% earnings yield. Accruals of −11.2% are the most negative here, meaning reported earnings badly understate cash generation.</p>
+        <p class="why">Operating margin 5.8% and ROE 1.9% are genuinely weak. The price is down 40.4%. If earnings are depressed by a cycle it is cheap; if this is the new level it is not.</p>
+      </div>
+    </div>
+    <div class="name">
+      <div class="tick">GAP<span>Gap Inc.</span></div>
+      <div>
+        <p>20.7% return on equity at half of book value (B/M 0.50), with earnings up 105.4% year on year.</p>
+        <p class="why">Operating margin 7.3% on debt/equity 3.3 — most of that leverage is capitalised store leases.</p>
+      </div>
+    </div>
+    <div class="name">
+      <div class="tick">GM<span>General Motors</span></div>
+      <div>
+        <p>The widest gap between cash and earnings anywhere in the list: $26.9bn of operating cash flow against $2.8bn of net income, a 34.9% cash yield versus a 3.6% earnings yield.</p>
+        <p class="why">Operating margin 1.7%, ROA 1.0%. Note also that it is the only name here already up 51.9% over the year — the cheapness has been partly repriced.</p>
+      </div>
+    </div>
+    <div class="name">
+      <div class="tick">UAL<span>United Airlines</span></div>
+      <div>
+        <p>20.1% return on equity, revenue growing 13.5%, priced at 0.46 of book.</p>
+        <p class="why">The riskiest holding on two counts: debt/equity 5.1 and beta 1.74 — the only genuinely high-beta name, and the only beta here that is well identified (R² 0.318). In a market fall this one falls hardest.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2 class="sec">How 800 became 10</h2>
+  <h3 class="lede">The exclusions are the analysis</h3>
+  <p class="measure">Each step below removed names for a stated reason. Two of these filters were added only after the first run produced a list that was visibly wrong — which is the honest history and worth keeping.</p>
+
+  <div class="funnel">
+    <div class="step"><span class="n">800</span><span class="lab">Most liquid SEC filers in the liquid universe, ranked by dollar volume — all clear the $50m/day floor</span><span class="cut"></span></div>
+    <div class="step"><span class="n">795</span><span class="lab">Filings cached and parseable</span><span class="cut">−5</span></div>
+    <div class="step"><span class="n">767</span><span class="lab">Classified <code>OPERATING</code> — not a shell, blank-cheque, pre-revenue or dormant filer</span><span class="cut">−28</span></div>
+    <div class="step"><span class="n">728</span><span class="lab">Reporting core financials in <b>USD</b> — 10 other currencies excluded, CAD and EUR the largest</span><span class="cut">−39</span></div>
+    <div class="step"><span class="n">693</span><span class="lab">Valuation computable — shares outstanding present in the filings</span><span class="cut">−35</span></div>
+    <div class="step"><span class="n">570</span><span class="lab">Profitable <em>and</em> cash-generative over trailing twelve months</span><span class="cut">−123</span></div>
+    <div class="step"><span class="n">516</span><span class="lab">Positive operating income — earnings that come from operating the business</span><span class="cut">−54</span></div>
+    <div class="step"><span class="n">483</span><span class="lab">Complete feature set — all 4 value components, at least 4 of 5 quality</span><span class="cut">−33</span></div>
+    <div class="step final"><span class="n">10</span><span class="lab">Top of the combined value + quality score</span><span class="cut"></span></div>
+  </div>
+</section>
+
+<section>
+  <h2 class="sec">What the first run got wrong</h2>
+  <h3 class="lede">Two filters bought with mistakes</h3>
+
+  <div class="callout stop-note">
+    <h4>Five of the first top ten were currency errors</h4>
+    <p>The first clean run ranked <b>ASX, TCOM, BABA, JD and PDD</b> in its top six, on earnings yields between 20% and 125%. None was real. Foreign private issuers file in their own currency, and the repository’s <code>parse_company_facts</code> pools every unit into one fact list — so a CNY net income was divided by a USD market capitalisation and every yield came out inflated by the exchange rate. TCOM’s “124.9% earnings yield” is a 7.1× currency error.</p>
+    <p>ASX compounded it: its share count is <em>ordinary shares</em> while the price is per ADS worth two of them, overstating market cap 5.6× — $166.8bn against roughly $30bn.</p>
+    <p>Neither is repaired, only guarded around. Fixing the currency needs a point-in-time FX series to convert at the rate prevailing on the filing date; the ADS ratio is not an XBRL fact at all. So the screen now requires USD reporting, which costs it every Chinese ADR and is a limit on coverage, not a view on those companies.</p>
+  </div>
+
+  <div class="callout">
+    <h4>Two names scored well on numbers that were not there</h4>
+    <p><b>VRSN</b> topped the quality leg on three of five components. Its return on equity and debt/equity are undefined because VeriSign’s stockholders’ equity is negative after years of buybacks — so the two absent dimensions were absent for an <em>adverse</em> reason, and averaging over whichever components happened to exist flattered it. Missing is not neutral. 86 of 578 names (14.9%) were missing at least one quality component.</p>
+    <p><b>LYFT</b> ranked 2nd with a 44.9% earnings yield and 94.1% return on equity, on $2.84bn of net income — against $1.17bn of operating cash flow and an operating <em>loss</em> of $190m. That is a deferred-tax valuation-allowance release: real, audited, one-time, non-cash, and worth nothing to a holder next year. Requiring positive operating income is what separates a company that earns money from one that reported some.</p>
+  </div>
+
+  <p class="measure">Both were caught by checking computed market capitalisations against quantities already known from outside the system. Nothing in the pipeline raised an error: every value was a real number from a real filing. The generalisable rule is the one this project already applies to returns and had not applied to inputs — <b>an unusually good number is a measurement claim before it is an investment claim.</b></p>
+</section>
+
+<section>
+  <h2 class="sec">Before you act on it</h2>
+  <h3 class="lede">Four things the table does not show</h3>
+
+  <div class="kv">
+    <div><dt>Concentration</dt><dd>3 / 10<small>Industrials — and GM with APTV is one bet on autos, however the correlation clusters label them.</small></dd></div>
+    <div><dt>Momentum</dt><dd>4 / 10<small>above their 200-day. A value screen buys what is falling; six of these are in downtrends.</small></dd></div>
+    <div><dt>Beta identified</dt><dd>5 / 10<small>The rest have R² under 0.05 — the beta shown is a shrunk prior, not a measurement.</small></dd></div>
+    <div><dt>Backtested</dt><dd>No<small>This screen has never been run out-of-sample at this coverage. The prior on fundamentals is a rejection.</small></dd></div>
+  </div>
+
+  <p class="measure">The list is what the filings say today. It has not been walked forward, placebo-tested against random selection from the same universe, or corrected for the twenty trials already run in this project — the three things that would be required before any of it could be called a strategy here.</p>
+
+  <div class="callout">
+    <h4>And the arithmetic that outranks all of it</h4>
+    <p>At an account size near <b>$1,500</b>, trading costs are proportional and the data subscription is fixed. Covering costs alone needs roughly <b>57%/yr</b>. The smallest edge this project can even detect is 4%/yr, and break-even against that edge is about <b>$22,650</b> of capital. At current size a <em>perfect</em> detectable edge still loses around $560/yr after costs, data and tax.</p>
+    <p>Ten well-chosen businesses do not change that. Position count raises cost, not expectancy — and at this size, ten positions means roughly $150 each.</p>
+  </div>
+</section>
+
+<section>
+  <h2 class="sec">Reproducing this</h2>
+  <p class="measure">Every number is deterministic and re-runnable from the repository. The ranking writes the full 483-name frame, not just the top of it.</p>
+  <div class="scroller">
+    <table>
+      <thead><tr><th class="sym">Step</th><th class="sym">Command</th></tr></thead>
+      <tbody>
+        <tr><td class="sym">Refresh bars to last close</td><td class="sym">scripts\refresh_universe_bars.py</td></tr>
+        <tr><td class="sym">Fetch SEC filings, liquid-first</td><td class="sym">scripts\fetch_fundamentals_for.py --limit 800</td></tr>
+        <tr><td class="sym">Rank</td><td class="sym">scripts\rank_by_value_quality.py --top 10</td></tr>
+        <tr><td class="sym">Full output</td><td class="sym">data\research\value_quality_ranking.csv</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<footer>
+  JARVIS research note · screen dated 2026-09-04 · 483 US operating companies from 985 cached SEC filers<br>
+  Data: SEC EDGAR company facts (primary source) · Tiingo daily bars · betas from the project beta store, shrunk toward 1.0<br>
+  This is a description of what companies filed, not investment advice, and no position in it has been validated for trading.
+</footer>
+
+</div>

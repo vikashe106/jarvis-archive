@@ -1,0 +1,45 @@
+# DRAFT -- NOT REGISTERED, NOT RUN. Blocked 2026-12-09: no AAII sentiment data.
+#
+# Why it is blocked: the AAII weekly survey (bull, neutral, bear) is not in the
+# store or any cache on this machine. AAII publishes it as a spreadsheet on its
+# site; fetching it is a download the operator has to approve, and its terms
+# are the operator's to accept. No other source in the stack carries it.
+#
+# Power, computed 2026-12-09 from SPY's realised forward returns, 2016-2022
+# (store built from the Mac's EODHD cache): forward-return sd 464 bps at 20
+# sessions and 709 bps at 60, with 88 and 29 non-overlapping windows. The
+# minimum difference detectable at one-sided 5% with 80% power, extremes
+# against the rest:
+#
+#   independent extreme episodes    20-session    60-session
+#                5                    530 bps       853 bps
+#               10                    385 bps       646 bps
+#               20                    286 bps       511 bps
+#
+# Decile extremes on a trailing 3-year window give about 36 extreme weeks per
+# side in 2016-2022, but they cluster into a handful of episodes. Unless the
+# true effect is several hundred bps per month, this test cannot detect it, so
+# a null result would say little. Register it only with that understanding.
+#
+# What it would take: the AAII series as a dated file under the data root,
+# plus a `series` condition for market_timing (an external weekly series,
+# forward-filled only from its publication date, ranked against its own
+# trailing 3-year window). Neither exists yet.
+id: SL-murphy-contrary-extremes
+title: >-
+  SPY's forward 20- and 60-session returns are lower after the AAII
+  bull-minus-bear spread is in its top decile and higher after its bottom
+  decile, deciles taken on a trailing 3-year window
+drafted_by: llm
+registered: null
+wisdom_entry: murphy_contrary_extremes (Murphy, ch. 10; ch. 16 rule 18)
+design_sketch:
+  kind: market_timing
+  traded: SPY
+  conditions: "AAII bull - bear >= trailing-156-week 90th percentile (bullish arm); <= 10th (bearish arm)"
+  known_from: "publication date of each weekly survey (Thursday), never the survey week"
+  horizons: [20, 60]
+  direction: "bullish extremes lower, bearish extremes higher (two one-sided tests, Holm within)"
+  periods: {discovery: 2016-01-01..2022-12-31, out_of_sample: 2023-01-01..2025-12-31}
+  costs: {model: flat, round_trip_bps: 15, stress_round_trip_bps: 20}
+  thresholds: {alpha: 0.05, min_net_edge_bps: 10, placebo_percentile: 0.95, min_group_dates: 30, min_episodes: 10}

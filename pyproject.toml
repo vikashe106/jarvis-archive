@@ -1,0 +1,47 @@
+[project]
+name = "jarvis"
+version = "0.1.0"
+description = "Personal quantitative research, risk management, and autonomous trading platform"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+filterwarnings = ["error::DeprecationWarning"]
+markers = [
+    "integration: touches a real provider; excluded from the default run",
+]
+
+[tool.ruff]
+line-length = 90
+target-version = "py312"
+
+[tool.ruff.lint]
+# Deliberately a focused set. The goal is catching real defects -- undefined
+# names, unused imports, mutable defaults, shadowed builtins -- not enforcing
+# stylistic preferences that fight the domain. Notably absent is FURB157, which
+# would rewrite Decimal("9000") as Decimal(9000): for money code the string
+# constructor is the habit worth keeping, since it is the only correct form for
+# non-integer literals.
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes
+    "W",    # pycodestyle warnings
+    "I",    # import sorting
+    "B",    # bugbear
+    "UP",   # pyupgrade
+    "SIM",  # simplify
+    "RUF",  # ruff-specific
+]
+ignore = [
+    "E501",    # line length is handled by the formatter
+    "B008",    # function call in default argument (pydantic Field idiom)
+    "SIM108",  # ternary is not always clearer
+    "RUF012",  # mutable class attrs; pydantic models handle this
+    # int() on a numpy scalar looks redundant to ruff but is not: np.int64 does
+    # not serialise to JSON, and these values reach the research ledger.
+    "RUF046",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]  # tests import fixtures after path setup

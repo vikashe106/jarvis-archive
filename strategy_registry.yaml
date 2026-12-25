@@ -1,0 +1,100 @@
+# ===========================================================================
+# JARVIS STRATEGY REGISTRY
+#
+# The authoritative list of strategies and their lifecycle state.
+#
+#   IDEA -> RESEARCH -> SHADOW -> APPROVED_LIVE -> PAUSED -> RETIRED
+#                    -> REJECTED
+#
+# Only APPROVED_LIVE strategies with capital_limit_usd > 0 may send real orders.
+#
+# JARVIS may autonomously move APPROVED_LIVE -> PAUSED and SHADOW -> RESEARCH.
+# Every promotion requires a human. Enforced in jarvis/core/strategy.py.
+#
+# A profitable backtest earns a SHADOW slot, never capital.
+# ===========================================================================
+
+version: 1
+updated: 2026-09-01
+
+strategies: []
+
+# --------------------------------------------------------------------------
+# Candidate hypotheses for Phase 7. None of these is assumed to work; each is
+# to be tested honestly, one at a time, and rejected if it does not survive.
+#
+# Selection is shaped by two hard constraints from the broker:
+#   - Long-only (no shorting available on the agentic account).
+#   - PDT likely caps day trades at 3 per 5 business days below $25k, which
+#     makes 5-60 minute horizons largely untradeable at current account size.
+# Multi-day horizons are therefore the priority.
+# --------------------------------------------------------------------------
+candidate_hypotheses:
+  - id: cross_sectional_momentum
+    horizon: 5-20 days
+    rationale: >
+      Best-documented cross-sectional effect. Long-only implementable. Must be
+      tested net of costs against simply holding SPY, which is the real
+      alternative and beats most of what looks like momentum alpha.
+    priority: high
+
+  - id: sector_rotation_etf
+    horizon: 5-20 days
+    rationale: >
+      Small, liquid universe of sector ETFs. Tight spreads, no single-name
+      event risk, no earnings gaps. Well suited to a small long-only account.
+    priority: high
+
+  - id: post_earnings_drift
+    horizon: 1-10 days
+    rationale: >
+      Requires precise earnings timestamps and honest handling of the entry
+      gap. Tests whether the drift survives costs at retail fill quality.
+    priority: medium
+
+  - id: volatility_compression_breakout
+    horizon: 2-10 days
+    rationale: >
+      Range compression followed by expansion. Must be validated against the
+      null that it is simply beta in disguise.
+    priority: medium
+
+  - id: regime_conditioned_beta
+    horizon: 5-30 days
+    rationale: >
+      Hold the benchmark when the regime engine is constructive, hold cash when
+      it is not. The honest baseline every other strategy must beat.
+    priority: high
+
+  - id: gap_continuation_reversal
+    horizon: 1-3 days
+    rationale: >
+      Overnight gaps are one of the few effects reachable without intraday day
+      trading. Note stops do not run overnight, so gap risk is unhedged.
+    priority: medium
+
+  - id: news_catalyst_reaction
+    horizon: 1-5 days
+    rationale: >
+      Requires the event engine. News sentiment alone is explicitly not alpha;
+      the test is whether verified, novel, high-severity events carry drift.
+    priority: low
+
+# --------------------------------------------------------------------------
+# Promotion criteria applied to every strategy. Defaults in
+# jarvis/core/strategy.py:PromotionCriteria; overridable per strategy only in
+# the more restrictive direction.
+# --------------------------------------------------------------------------
+promotion_criteria:
+  min_trades_oos: 50
+  min_net_expectancy_bps: 5
+  min_sharpe_oos: 0.7
+  min_deflated_sharpe: 0.5
+  max_pbo: 0.5
+  max_drawdown: 0.25
+  min_alpha_vs_benchmark_bps: 0
+  min_shadow_days: 20
+  min_shadow_trades: 10
+  require_regime_robustness: true
+  require_parameter_stability: true
+  require_positive_ci_low: true

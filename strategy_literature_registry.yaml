@@ -1,0 +1,364 @@
+# ===========================================================================
+# STRATEGY LITERATURE REGISTRY
+#
+# Every externally inspired strategy family, with the evidence behind it and
+# the criticisms against it.
+#
+# The purpose is NOT to copy famous strategies. It is to start from families
+# with serious historical evidence, reproduce them honestly on our data, and
+# find out whether the effect survives modern markets, our universe, our costs
+# and our execution constraints.
+#
+# EVIDENCE TIERS (section 47). A published result starts at TIER_1, not TIER_5.
+# Fame is not evidence about OUR implementation.
+#
+#   TIER_0_IDEA                  no external support, an idea we had
+#   TIER_1_LITERATURE_SUPPORTED  credible published evidence exists
+#   TIER_2_LOCALLY_REPLICATED    we reproduced the basic effect on our data
+#   TIER_3_ROBUST_OOS            survives costs, factors, multiple testing, OOS
+#   TIER_4_SHADOW_VALIDATED      real shadow record consistent with research
+#   TIER_5_APPROVED_LIVE         human promoted, capital allocated
+#
+# A CRITICAL HONESTY RULE FOR THIS FILE:
+# `reported_performance` records what the literature claims, in the units and
+# over the sample the authors used. It is NOT a prediction about our result and
+# must never be quoted as though it were our finding. Where an exact figure is
+# not verified against the primary source, the field says so rather than
+# inventing a precise number.
+#
+# `jarvis_replication_status` is the only field that describes OUR evidence.
+# ===========================================================================
+
+version: 1
+updated: 2026-09-02
+
+# ---------------------------------------------------------------------------
+# Constraints that apply to every entry, from our broker reality.
+# ---------------------------------------------------------------------------
+execution_constraints:
+  account: "Robinhood agentic ••••0002, limited_margin"
+  long_only: true
+  shorting_available: false
+  options_available: true          # verified 2026-09-02, option_level_2
+  options_risk_modelled: false     # RiskManager does not model assignment yet
+  fractional_cannot_hold_stops: true
+  pdt_applies_to_same_day_roundtrips: true
+  note: >
+    Any long-short academic result must be split into ACADEMIC_LONG_SHORT and
+    ROBINHOOD_EXECUTABLE_LONG_ONLY. The long-short literature does not
+    establish the long-only implementation, and conflating them is the most
+    common way a paper is misused.
+
+strategies:
+
+  # =========================================================================
+  # WAVE 1
+  # =========================================================================
+
+  - strategy_family: cross_sectional_momentum
+    canonical_name: "Relative-strength momentum (winners minus losers)"
+    authors: "Jegadeesh, N. and Titman, S."
+    paper: "Returns to Buying Winners and Selling Losers: Implications for Stock Market Efficiency"
+    journal: "The Journal of Finance"
+    publication_year: 1993
+    economic_rationale: >
+      Under-reaction to firm-specific information, plus delayed overreaction
+      and herding, causes relative performance to persist over intermediate
+      horizons before reversing at longer ones. The behavioural story is
+      contested; the empirical persistence is among the most replicated
+      findings in asset pricing.
+    original_universe: "NYSE/AMEX common stocks"
+    original_period: "1965-1989"
+    original_signal: "Rank on trailing 3-12 month return, hold 3-12 months"
+    original_holding_period: "3 to 12 months, with and without a skip month"
+    reported_performance: >
+      NOT VERIFIED against the primary source. The paper is widely cited for a
+      zero-cost winners-minus-losers portfolio earning roughly 1% per month
+      over the sample. Treat as approximate until checked; it is in any case a
+      long-short result on a 1965-1989 US sample and says nothing directly
+      about our long-only implementation.
+    known_failure_modes:
+      - "Momentum crashes: severe losses in market rebounds after deep drawdowns."
+      - "Highly negatively skewed; the drawdowns arrive suddenly and are large."
+      - "The short leg carries much of the academic return and we cannot short."
+      - "Crowding: the trade is very widely known and traded."
+    replication_criticisms:
+      - "Lesmond, Schill and Zhou (2004) argue transaction costs consume much of the profit, since momentum concentrates in high-cost stocks."
+      - "Korajczyk and Sadka (2004) estimate capacity limits from price impact."
+      - "McLean and Pontiff (2016) document post-publication decay across anomalies generally."
+      - "Much of the effect is concentrated in small and illiquid names we may not be able to trade."
+    data_requirements: "Daily or monthly total returns, point-in-time universe, delisting returns"
+    our_data_available: true
+    robinhood_executable: "long-only winner portfolio only"
+    jarvis_replication_status: TIER_2_LOCALLY_REPLICATED
+    current_status: >
+      REPLICATED 2026-09-02 on 2,490 symbols over 2014-2026. Winners beat losers
+      in all seven canonical specifications, spreads of +4.4% to +12.0% a year,
+      long-short Sharpe 0.19 to 0.53, and the long-short portfolios load on the
+      momentum factor at betas of 0.91 to 1.32. The effect is here.
+
+      TIER_3 REFUSED. No specification shows a positive intercept against FF5
+      plus momentum in either form; every Holm-corrected p is 1.0000, and the
+      long-only alphas are all NEGATIVE (-0.64% to -4.01%/yr). The spread is the
+      momentum factor rather than skill.
+
+      The binding problem is execution form. Losers returned +1.1% to +6.9% a
+      year rather than falling, so the published premium depends on shorting
+      stocks that still rose. The half we can trade is the worse half.
+
+  - strategy_family: risk_managed_momentum
+    canonical_name: "Volatility-scaled and regime-conditioned momentum"
+    authors: "Barroso, P. and Santa-Clara, P.; Daniel, K. and Moskowitz, T."
+    paper: "Momentum Has Its Moments; Momentum Crashes"
+    journal: "Journal of Financial Economics"
+    publication_year: 2015
+    economic_rationale: >
+      Momentum's risk is highly time-varying and forecastable from its own
+      realised volatility. Scaling exposure by forecast volatility raises
+      risk-adjusted return mainly by avoiding the crashes, which cluster in
+      panic-driven rebounds when the loser leg has become a high-beta call
+      option on the market.
+    original_universe: "US equities"
+    original_period: "1927-2011 in the cited work"
+    original_signal: "Standard momentum scaled by forecast momentum volatility"
+    original_holding_period: "monthly"
+    reported_performance: >
+      NOT VERIFIED numerically. Both papers report large improvements in Sharpe
+      and dramatic reductions in crash severity relative to static momentum.
+      The direction of the finding is well established; the magnitudes should
+      be checked against the primary sources before being quoted.
+    known_failure_modes:
+      - "Volatility forecasts fail exactly when volatility jumps."
+      - "Scaling changes average exposure, so improvement can be leverage rather than timing."
+      - "Requires the ability to lever up in calm periods, which we do not have."
+    replication_criticisms:
+      - "Part of the gain may be a changed average market exposure rather than genuine timing, and must be decomposed."
+    data_requirements: "Momentum portfolio returns, realised volatility, VIX, regime state"
+    our_data_available: true
+    robinhood_executable: "exposure reduction yes; leverage no"
+    jarvis_replication_status: TIER_1_LITERATURE_SUPPORTED
+    current_status: "Not yet replicated. Depends on the momentum baseline being re-run first."
+
+  - strategy_family: value_momentum_quality
+    canonical_name: "Multi-characteristic cross-sectional composite"
+    authors: "Asness, Moskowitz and Pedersen; Asness, Frazzini and Pedersen; Fama and French"
+    paper: "Value and Momentum Everywhere; Quality Minus Junk; five-factor model research"
+    journal: "Journal of Finance; Review of Finance; Journal of Financial Economics"
+    publication_year: 2013
+    economic_rationale: >
+      Value and momentum are negatively correlated and combine to a better
+      risk-adjusted result than either alone; quality identifies firms that are
+      profitable, growing, safe and shareholder-friendly, and appears
+      under-priced relative to junk.
+    original_universe: "Global equities and multiple asset classes"
+    original_period: "1972-2011 in the cited work"
+    original_signal: "Standardised characteristic scores, combined cross-sectionally"
+    original_holding_period: "monthly to quarterly"
+    reported_performance: >
+      NOT VERIFIED numerically. The literature reports substantial and
+      persistent premia across markets and asset classes.
+    known_failure_modes:
+      - "Value endured an extended drawdown through much of the 2010s."
+      - "Quality overlaps heavily with profitability and low-beta exposure."
+      - "Composite weights are a free parameter and invite overfitting."
+    replication_criticisms:
+      - "Factor construction choices materially change results; the effect is sensitive to definition."
+      - "Much of quality's apparent alpha may be profitability and investment exposure already priced by FF5."
+    data_requirements: "Point-in-time fundamentals, prices, sector classification"
+    our_data_available: partial
+    robinhood_executable: "long-only composite"
+    jarvis_replication_status: TIER_1_LITERATURE_SUPPORTED
+    current_status: >
+      Blocked on sector data, which Tiingo does not entitle. SIC codes from SEC
+      EDGAR submissions are the free route and are not yet fetched.
+
+  - strategy_family: volatility_managed_exposure
+    canonical_name: "Volatility-managed portfolios"
+    authors: "Moreira, A. and Muir, T."
+    paper: "Volatility-Managed Portfolios"
+    journal: "The Journal of Finance"
+    publication_year: 2017
+    economic_rationale: >
+      Realised volatility is strongly forecastable at short horizons while
+      expected returns are not, so scaling exposure inversely to recent
+      volatility raises the reward-to-risk of the same underlying exposure.
+    original_universe: "US market and factor portfolios"
+    original_period: "1926-2015"
+    original_signal: "Scale exposure by the inverse of previous-month realised variance"
+    original_holding_period: "monthly"
+    reported_performance: >
+      NOT VERIFIED numerically. Reported as materially improving Sharpe across
+      the market factor and several style factors.
+    known_failure_modes:
+      - "Requires leverage in calm periods to keep average exposure constant."
+      - "Uncapped inverse-volatility scaling takes enormous positions in quiet markets."
+    replication_criticisms:
+      - "Cederburg and others have questioned real-time implementability and the role of leverage."
+      - "Improvement must be decomposed into timing, leverage and average-exposure effects."
+    data_requirements: "Daily returns for realised volatility"
+    our_data_available: true
+    robinhood_executable: "de-leveraging yes; leverage no, which removes much of the mechanism"
+    jarvis_replication_status: TIER_1_LITERATURE_SUPPORTED
+    current_status: "Not started. Note the long-only constraint removes the upside half of the mechanism."
+
+  - strategy_family: time_series_momentum
+    canonical_name: "Trend following / time-series momentum"
+    authors: "Moskowitz, T., Ooi, Y. H. and Pedersen, L. H."
+    paper: "Time Series Momentum"
+    journal: "Journal of Financial Economics"
+    publication_year: 2012
+    economic_rationale: >
+      An instrument's own past return predicts its future return over 1 to 12
+      month horizons, attributed to under-reaction and to hedging demand from
+      non-profit-seeking participants.
+    original_universe: "58 liquid futures across equities, bonds, currencies, commodities"
+    original_period: "1965-2009"
+    original_signal: "Sign of the trailing 12-month excess return, volatility-scaled"
+    original_holding_period: "monthly"
+    reported_performance: >
+      NOT VERIFIED numerically. Widely cited for strong risk-adjusted returns
+      and positive skew, which is the opposite of cross-sectional momentum.
+    known_failure_modes:
+      - "Long, shallow drawdowns during choppy sideways markets."
+      - "Performance in the futures literature depends on shorting, which we cannot do."
+      - "ETF proxies have different costs and no embedded leverage."
+    replication_criticisms:
+      - "Huang, Li, Wang and Zhou (2020) question the robustness of the original result once specification choices are varied."
+      - "Volatility scaling may account for a substantial share of the reported performance."
+    data_requirements: "Long ETF history across asset classes"
+    our_data_available: true
+    robinhood_executable: "long or flat only; a negative trend becomes cash, not a short"
+    jarvis_replication_status: TIER_1_LITERATURE_SUPPORTED
+    current_status: "Not started."
+
+  # =========================================================================
+  # WAVE 2
+  # =========================================================================
+
+  - strategy_family: short_term_reversal
+    canonical_name: "Short-horizon contrarian"
+    authors: "Jegadeesh, N."
+    paper: "Evidence of Predictable Behavior of Security Returns"
+    journal: "The Journal of Finance"
+    publication_year: 1990
+    economic_rationale: >
+      Short-horizon price pressure from liquidity demand reverses as market
+      makers are compensated for providing immediacy. The premium is closer to
+      a payment for liquidity provision than to a forecasting edge.
+    original_universe: "US common stocks"
+    original_period: "1934-1987"
+    original_signal: "Buy prior-period losers, sell prior-period winners"
+    original_holding_period: "one week to one month"
+    reported_performance: "NOT VERIFIED numerically."
+    known_failure_modes:
+      - "Extremely transaction-cost sensitive; gross profits routinely vanish net."
+      - "Concentrates in illiquid, high-spread names."
+      - "Turnover is very high, so cost assumptions dominate the result."
+    replication_criticisms:
+      - "Most of the documented profit sits inside the bid-ask spread."
+    data_requirements: "Daily prices, spread and liquidity estimates"
+    our_data_available: true
+    robinhood_executable: "long-only loser portfolio"
+    jarvis_replication_status: TIER_1_LITERATURE_SUPPORTED
+    current_status: >
+      Low priority. Our measured hurdle is 10bps round trip and this family
+      needs to clear it several times a month.
+
+  - strategy_family: pairs_trading
+    canonical_name: "Distance and cointegration pairs"
+    authors: "Gatev, E., Goetzmann, W. and Rouwenhorst, K. G."
+    paper: "Pairs Trading: Performance of a Relative-Value Arbitrage Rule"
+    journal: "Review of Financial Studies"
+    publication_year: 2006
+    economic_rationale: >
+      Securities with a shared fundamental driver co-move; temporary divergence
+      is corrected as relative-value capital arrives.
+    original_universe: "US common stocks"
+    original_period: "1962-2002"
+    original_signal: "Minimum normalised price distance, enter at 2 standard deviations"
+    original_holding_period: "up to 6 months"
+    reported_performance: "NOT VERIFIED numerically."
+    known_failure_modes:
+      - "Structural breaks: the relationship ends and the position never converges."
+      - "Profitability declined substantially after the sample period as the trade became crowded."
+    replication_criticisms:
+      - "Do and Faff (2010) document declining profitability post-2002."
+    data_requirements: "Long price history, sector and fundamental similarity"
+    our_data_available: true
+    robinhood_executable: false
+    jarvis_replication_status: RESEARCH_ONLY
+    current_status: >
+      RESEARCH_ONLY and it must stay there. True pairs trading needs a short
+      leg. A long-only half is a directional bet wearing the label of a
+      market-neutral one, and calling it neutral would be a lie about the risk.
+
+  # =========================================================================
+  # WAVE 3 -- gated on the options data sufficiency audit
+  # =========================================================================
+
+  - strategy_family: volatility_risk_premium
+    canonical_name: "Systematic option premium harvesting"
+    authors: "Bakshi and Kapadia; Carr and Wu; Broadie, Chernov and Johannes"
+    paper: "Delta-Hedged Gains and the Negative Market Volatility Risk Premium; Variance Risk Premiums; and related work"
+    journal: "Review of Financial Studies; various"
+    publication_year: 2003
+    economic_rationale: >
+      Implied volatility exceeds subsequent realised volatility on average
+      because option buyers pay for insurance against states in which their
+      wealth is already falling. The seller earns a premium for bearing that
+      risk. It is compensation for a genuinely unpleasant exposure, not free
+      income.
+    original_universe: "Index and equity options"
+    original_period: "varies by paper"
+    original_signal: "Sell options where implied exceeds forecast realised volatility"
+    original_holding_period: "to expiry or delta-managed"
+    reported_performance: >
+      NOT VERIFIED numerically. The existence of a variance risk premium is
+      well established; its harvestability net of costs and tail losses is a
+      separate and much harder question.
+    known_failure_modes:
+      - "Severe negative skew: many small gains then one very large loss."
+      - "Losses concentrate exactly when the rest of the portfolio is also losing."
+      - "Assignment, gap risk and volatility expansion are all path-dependent."
+      - "Sharpe ratio is actively misleading for this payoff shape."
+    replication_criticisms:
+      - "Much of the reported premium is compensation for crash risk rather than mispricing."
+      - "Results are very sensitive to the assumed transaction cost; measured round-trip spread on a liquid contract here was ~1.9%, about forty times the commission."
+    data_requirements: >
+      Point-in-time chains with bid/ask, open interest, implied volatility or
+      the inputs to reconstruct it, plus corporate-action and OCC adjustments.
+    our_data_available: partial
+    robinhood_executable: true
+    jarvis_replication_status: TIER_0_IDEA
+    current_status: >
+      GATED. We hold ~2.9M daily option bars across 10 underlyings and 88
+      expiries back to 2018, with strike, expiry, type and OHLC. We do NOT hold
+      historical bid/ask, open interest or implied volatility. Section 12
+      therefore cannot be marked passed, and no options strategy may reach
+      APPROVED_LIVE on a simulation that assumes fills at the recorded close.
+
+  - strategy_family: options_implied_signals
+    canonical_name: "Option-implied information for equity selection"
+    authors: "Various"
+    paper: "Literature on implied volatility skew, put-call parity deviations and cross-sectional option returns"
+    journal: "various"
+    publication_year: 2010
+    economic_rationale: >
+      Informed traders may transact in options for leverage or for the ability
+      to express views unavailable in the underlying, so option prices can lead
+      the stock.
+    original_universe: "US equity options"
+    original_period: "varies"
+    original_signal: "IV skew, IV minus realised volatility, term structure, volume ratios"
+    original_holding_period: "days to weeks"
+    reported_performance: "NOT VERIFIED numerically."
+    known_failure_modes:
+      - "Requires clean point-in-time option data most retail feeds do not provide."
+      - "Signals are often mechanical consequences of the underlying's own volatility."
+    replication_criticisms:
+      - "Many published results weaken substantially once realistic option spreads are applied."
+    data_requirements: "Point-in-time chains with quotes and implied volatility"
+    our_data_available: false
+    robinhood_executable: true
+    jarvis_replication_status: TIER_0_IDEA
+    current_status: "Blocked: no historical implied volatility or quotes."

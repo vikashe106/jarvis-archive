@@ -1,0 +1,74 @@
+# Trading-wisdom bank: murphy_trend_filter (Murphy, ch. 15, ADX/DMI).
+# Frozen 2026-12-09 before any number below was computed.
+id: SL-murphy-adx-trend-filter
+title: >-
+  Breakout entries (close above the 50-day average at a 20-day closing high)
+  earn more over 20 sessions, net of costs, when ADX(14) is above 25 and rising
+  than when ADX(14) is below 20
+drafted_by: llm
+registered: 2026-12-09
+rationale: >-
+  Wilder and Murphy hold that trend tools work only when a market trends, and
+  that a rising ADX above 25 marks a trend while ADX below 20 marks a range.
+  The wisdom bank notes this would explain why Jarvis's trailing stop worked in
+  one regime and not the other. The claim is about the DIFFERENCE between the
+  two kinds of breakout, so the difference is what is tested; each arm alone
+  answers a different question. Entries between the arms (ADX 20-25, or above
+  25 and falling) are excluded, and they still use up the symbol's 20-session
+  slot so the arms cannot be fed by re-entries. PRIOR: the research queue
+  (DORADO, run 2026-12-09) puts the technical_entry block at 5 tested, 0 wins,
+  probability of success 5.6%, verdict ABANDON BLOCK unless an adopted edge is
+  worth at least 16x a test's cost. It is run anyway at the operator's
+  request, and counted. The liquidity floor ($20M median dollar volume) is the
+  bottom of the cost model's "liquid" rung, chosen from the ladder's labels.
+prediction: >-
+  Over 2016-2022, the mean 20-session net excess return versus SPY (next open
+  to the 20th close, each trade charged its ADV-ladder cost) of trending
+  breakouts exceeds that of ranging breakouts by at least 15 bps, with the
+  difference positive against IWM and IWN as well. 2023-2025 is out of sample
+  and only reported.
+design:
+  kind: arm_difference
+  entry:
+    - {feature: distance_from_sma, lookback: 50, op: ">", threshold: 0}
+    - {feature: closing_high, lookback: 20, op: ">=", threshold: 0}
+  arm_a:
+    name: trending
+    conditions:
+      - {feature: adx, lookback: 14, op: ">", threshold: 25}
+      - {feature: adx_change, lookback: 14, over: 5, op: ">", threshold: 0}
+  arm_b:
+    name: ranging
+    conditions:
+      - {feature: adx, lookback: 14, op: "<", threshold: 20}
+  horizon_sessions: 20
+  one_event_per_symbol_within: 20
+  benchmarks: [SPY, IWM, IWN]
+  direction: a_above_b
+universe:
+  source: bar_store
+  min_price: 5
+  min_median_dollar_volume: 20000000
+  liquidity_lookback: 20
+periods:
+  discovery: {start: 2016-01-01, end: 2022-12-31}
+  out_of_sample: {start: 2023-01-01, end: 2025-12-31}
+costs:
+  model: adv_ladder
+  source: "mac/cost_model.py COST_LADDER (declared before any result): [min ADV $, mid bps, pessimistic bps]"
+  rungs:
+    - [100000000, 15, 20]
+    - [20000000, 35, 50]
+    - [5000000, 100, 150]
+    - [1000000, 225, 300]
+    - [0, 400, 500]
+tests:
+  bootstrap_resamples: 5000
+  permutation_draws: 1000
+  seed: 20261209
+  oos_alpha: 0.10
+thresholds:
+  alpha: 0.05
+  min_net_edge_bps: 15
+  placebo_percentile: 0.95
+  min_group_dates: 50
