@@ -523,10 +523,23 @@ class FreeStack:
         return {"items": dedupe_news(items)[:150], "providers_used": sorted(used),
                 "unavailable": failed, "macro_sentiment": macro}
 
-    def fred(self, series: str, start: dt.date, ttl: float = 6 * 3600) -> list[tuple[str, float]]:
-        data = self._get("fred", "https://api.stlouisfed.org/fred/series/observations?" + urllib.parse.urlencode(
+    def fred(self, series: str, start: dt.date, ttl: float = 1800) -> list[tuple[str, float]]:
+        """Observations for a FRED series. Fresh for 30 minutes (was 6 hours, which
+        left series a day behind each other on release days); if FRED cannot be
+        reached, the last copy is served rather than an empty cell."""
+        url = ("https://api.stlouisfed.org/fred/series/observations?" + urllib.parse.urlencode(
             {"series_id": series, "api_key": self.keys.get("fred", ""), "file_type": "json",
-             "observation_start": start.isoformat()}), ttl=ttl, cache_key=f"fred:{series}:{start}")
+             "observation_start": start.isoformat()}))
+        ck = f"fred:{series}:{start}"
+        try:
+            data = self._get("fred", url, ttl=ttl, cache_key=ck)
+        except ProviderUnavailable as unavailable:
+            try:  # stale beats blank, and the cell still shows its own as-of date
+                data = json.loads(self._cache_path("fred" + ck).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raise unavailable from None
+        if not isinstance(data, dict):
+            return []
         out = []
         for o in data.get("observations", []):
             try:

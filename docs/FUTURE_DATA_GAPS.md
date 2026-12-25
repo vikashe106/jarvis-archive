@@ -137,7 +137,7 @@ about 27bps and roughly 45% of liquid names estimate to exactly zero, so it is
 usable for a coarse screen and useless for pricing a trade.
 
 **What would actually answer it.** Historical bid/ask, or historical NBBO
-quotes. Tiingo does not carry either on this plan.
+quotes. Tiingo did not carry either on the plan audited 2026-09-02 (since cancelled).
 
 **Is it backtestable point-in-time.** Yes, if the source carries timestamped
 quotes. This is not an unmeasurable quantity, only an unentitled one.

@@ -270,3 +270,19 @@ def clock_drift_seconds(
         return None
     local = ensure_aware(local_time) if local_time else utc_now()
     return (local - ensure_aware(server_time, field="server_time")).total_seconds()
+
+
+def monitor_cutoff(now: dt.datetime) -> dt.datetime:
+    """Earliest admissible five-minute check, allowing 15 regular-session minutes."""
+    today = now.astimezone(ET).date()
+    window = regular_session_window(today)
+    previous = regular_session_window(previous_trading_day(today))
+    assert previous is not None
+    grace = dt.timedelta(minutes=15)
+    if window and now >= window.start:
+        elapsed = min(now, window.end) - window.start
+        cutoff = (min(now, window.end) - grace if elapsed >= grace
+                  else previous.end - (grace - elapsed))
+    else:
+        cutoff = previous.end - grace
+    return cutoff

@@ -27,5 +27,13 @@ def test_grace_right_after_the_open_then_overdue(tmp_path, monkeypatch) -> None:
     _beat(tmp_path, monkeypatch, "paper_trade", dt.datetime(2026, 9, 25, 19, 45, tzinfo=dt.UTC))
     at_0940 = dt.datetime(2026, 9, 28, 13, 40, tzinfo=dt.UTC)   # 09:40 ET
     at_1100 = dt.datetime(2026, 9, 28, 15, 0, tzinfo=dt.UTC)    # 11:00 ET, still no run
-    assert not _row(heartbeat.status(at_0940, market_open=True), "paper_trade")["overdue"]
-    assert _row(heartbeat.status(at_1100, market_open=True), "paper_trade")["overdue"]
+    assert not _row(heartbeat.status(at_0940, market_open=True, retired=frozenset()), "paper_trade")["overdue"]
+    assert _row(heartbeat.status(at_1100, market_open=True, retired=frozenset()), "paper_trade")["overdue"]
+
+
+def test_retired_webull_jobs_are_never_overdue(tmp_path, monkeypatch) -> None:
+    _beat(tmp_path, monkeypatch, "paper_review", dt.datetime(2026, 12, 4, 21, 20, tzinfo=dt.UTC))
+    later = dt.datetime(2026, 12, 15, 23, 50, tzinfo=dt.UTC)
+    row = _row(heartbeat.status(later, market_open=False), "paper_review")
+    assert row["retired"] and not row["overdue"]
+    assert _row(heartbeat.status(later, market_open=False, retired=frozenset()), "paper_review")["overdue"]

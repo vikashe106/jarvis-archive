@@ -17,10 +17,7 @@ residuals are autocorrelated and heteroskedastic, and the OLS standard error is
 consequently too small, which inflates every t-statistic on alpha. Using the
 plain one is how a factor loading gets published as a discovery.
 
-**The verdict is stated in words, not left to the reader.** An alpha whose
-interval spans zero while the factor betas are large and significant means the
-strategy is a repackaging of exposures available for a few basis points, and
-saying so plainly is the whole point.
+Exploratory estimates require separate selection and multiplicity checks.
 """
 
 from __future__ import annotations
@@ -34,10 +31,10 @@ import pandas as pd
 
 __all__ = [
     "FACTOR_NAMES",
-    "jkp_factor_set",
     "FactorAttribution",
     "FactorSet",
     "attribute",
+    "jkp_factor_set",
     "newey_west_ols",
 ]
 
@@ -69,7 +66,8 @@ def jkp_factor_set(fama_french: pd.DataFrame, jkp: pd.DataFrame) -> FactorSet:
     intersection of the two files (JKP's ends earlier; see its metadata).
     """
     base = fama_french[["Mkt-RF", "RF"]]
-    return FactorSet(base.join(jkp, how="inner"))
+    names = ("Mkt-RF", *sorted(c for c in jkp if c.startswith("JKP_")))
+    return FactorSet(base.join(jkp, how="inner"), names)
 
 
 @dataclass
@@ -77,13 +75,14 @@ class FactorSet:
     """Daily factor returns, indexed by date. All in decimal, not percent."""
 
     frame: pd.DataFrame
+    default_factors: tuple[str, ...] = FACTOR_NAMES
 
     def available(self) -> list[str]:
         base = [f for f in FACTOR_NAMES if f in self.frame.columns]
         return base + sorted(c for c in self.frame.columns if str(c).startswith("JKP_"))
 
     def aligned(
-        self, dates: list[dt.date], factors: list[str] | None = None
+        self, dates: list[dt.date], factors: list[str] | None = None, *, returns_are_excess: bool = False
     ) -> tuple[np.ndarray, np.ndarray, list[str], list[int]]:
         """Factor matrix and risk-free rate for the dates that exist in both.
 
@@ -92,24 +91,23 @@ class FactorSet:
         factor date is missing would misalign every subsequent observation, and
         the regression would still run and still produce a number.
         """
-        names = factors or self.available()
-        rows: list[list[float]] = []
-        risk_free: list[float] = []
-        kept: list[int] = []
-        index = self.frame.index
-        for position, date in enumerate(dates):
-            if date not in index:
-                continue
-            row = self.frame.loc[date]
-            values = [float(row[name]) for name in names]
-            if not all(np.isfinite(v) for v in values):
-                continue
-            rows.append(values)
-            risk_free.append(float(row.get("RF", 0.0)))
-            kept.append(position)
-        if not rows:
-            return np.empty((0, len(names))), np.empty(0), names, []
-        return np.asarray(rows), np.asarray(risk_free), names, kept
+        names = list(self.default_factors if factors is None else factors)
+        if not names or len(set(names)) != len(names) or "RF" in names:
+            raise ValueError("Expected distinct explanatory factors excluding RF")
+        columns = names if returns_are_excess else [*names, "RF"]
+        missing = set(columns) - set(self.frame)
+        if missing:
+            raise ValueError(f"Missing required factor columns {sorted(missing)}")
+        frame = self.frame[columns].copy()
+        frame.index = pd.to_datetime(frame.index).normalize()
+        target = pd.to_datetime(dates).normalize()
+        if (not frame.index.is_unique or not target.is_unique or not frame.columns.is_unique
+                or frame.index.hasnans or target.hasnans or not target.is_monotonic_increasing):
+            raise ValueError("Invalid or duplicate dates or factors, or unordered strategy returns")
+        data = frame.reindex(target).to_numpy(dtype=float, na_value=np.nan)
+        kept = np.flatnonzero(np.isfinite(data).all(axis=1)).tolist()
+        rf = np.zeros(len(kept)) if returns_are_excess else data[kept, -1]
+        return data[kept, :len(names)], rf, names, kept
 
 
 def newey_west_ols(
@@ -157,10 +155,11 @@ class FactorAttribution:
     n_observations: int
     factors: list[str]
 
-    mean_return: float = 0.0
+    matched_dates: tuple[dt.date, ...] = ()
+    mean_return: float = float("nan")
     mean_excess_over_market: float = 0.0
 
-    alpha: float = 0.0
+    alpha: float = float("nan")
     alpha_stderr: float = 0.0
     alpha_t: float = 0.0
     alpha_p: float = 1.0
@@ -198,18 +197,9 @@ class FactorAttribution:
                 "support a factor regression."
             )
         if not self.alpha_is_significant:
-            if loaded:
-                names = ", ".join(f"{k} {v:+.2f}" for k, v in loaded.items())
-                return (
-                    "NO ALPHA. The return is explained by factor exposure "
-                    f"({names}). This is not skill; it is a portfolio of "
-                    "exposures obtainable through index funds at a fraction of "
-                    "the cost and effort."
-                )
-            return (
-                "NO ALPHA and no significant factor loading either. The return "
-                "is indistinguishable from noise."
-            )
+            if not loaded:
+                return "NO ALPHA DETECTED. The estimate is statistically indistinguishable from noise in this sample."
+            return "NO ALPHA DETECTED. The interval includes zero. The true effect remains uncertain."
         direction = "positive" if self.alpha > 0 else "NEGATIVE"
         annual = self.annualised_alpha
         base = (
@@ -226,8 +216,11 @@ class FactorAttribution:
         return base
 
     def render(self) -> str:
+        if self.n_observations < 30:
+            return "\n".join([self.verdict(), *self.notes])
         lines = [
-            "FACTOR ATTRIBUTION",
+            "FACTOR ATTRIBUTION (exploratory)",
+            f"  model               {', '.join(self.factors)}",
             "=" * 72,
             f"  observations        {self.n_observations}",
             f"  mean return         {self.mean_return:+.4%} per period",
@@ -280,12 +273,23 @@ def attribute(
     if y_raw.size != len(dates):
         raise ValueError(f"{y_raw.size} returns for {len(dates)} dates")
 
-    matrix, risk_free, names, kept = factor_set.aligned(dates, factors)
+    if y_raw.ndim != 1 or not np.isfinite(y_raw).all():
+        raise ValueError("Strategy returns must be a finite one-dimensional series")
+    matrix, risk_free, names, kept = factor_set.aligned(
+        dates, factors, returns_are_excess=returns_are_excess,
+    )
     attribution = FactorAttribution(
         periods_per_year=periods_per_year,
         n_observations=len(kept),
         factors=names,
+        matched_dates=tuple(dates[i] for i in kept),
     )
+    if kept:
+        attribution.notes.append(
+            f"Matched {dates[kept[0]]} to {dates[kept[-1]]} out of {dates[0]} to {dates[-1]}. "
+            f"Excluded {kept[0]} leading, {kept[-1] - kept[0] + 1 - len(kept)} interior, "
+            f"{len(dates) - 1 - kept[-1]} trailing observations."
+        )
     if len(kept) < 30:
         attribution.notes.append(
             f"only {len(kept)} of {len(dates)} dates matched the factor file"
@@ -301,6 +305,8 @@ def attribute(
         attribution.mean_excess_over_market = float(np.mean(y - market))
 
     design = np.column_stack([np.ones(len(y)), matrix])
+    if np.linalg.matrix_rank(design) < design.shape[1]:
+        raise ValueError("Factor design is rank deficient")
     coefficients, errors, r_squared, lags = newey_west_ols(y, design)
 
     alpha, alpha_error = float(coefficients[0]), float(errors[0])

@@ -47,8 +47,11 @@ def _bars(dates, closes, split_factor=None):
 
 
 @pytest.fixture
-def prices(tmp_path):
+def prices(tmp_path, monkeypatch):
     """A synthetic bar store: one long, one short, one broken, one split name."""
+    # The last synthetic bar is Monday Feb 3, 2025.
+    monkeypatch.setattr("jarvis.apex.datafeed.utc_now",
+                        lambda: dt.datetime(2025, 2, 3, 22, tzinfo=dt.UTC))
     folder = tmp_path / "daily"
     folder.mkdir()
 
@@ -315,3 +318,28 @@ class TestInputFingerprint:
         for _ in range(5):
             input_fingerprint(path, benchmark="LONG")
         assert (time.time() - started) / 5 < 1.0
+
+
+def test_scan_rejects_stale_and_future_bars_and_mixes_no_vintages(tmp_path, prices, monkeypatch):
+    panel = tmp_path / "dated.parquet"
+    pd.DataFrame({
+        "symbol": ["LONG", "LONG"], "date": ["2024-12-31", "2025-01-31"],
+        "earnings_yield": [0.20, np.nan],
+    }).to_parquet(panel)
+
+    def scan(day):
+        monkeypatch.setattr("jarvis.apex.datafeed.utc_now",
+                            lambda: dt.datetime(2025, 2, day, 22, tzinfo=dt.UTC))
+        return scan_inputs(panel_path=panel, prices_dir=prices)
+
+    assert scan(2) == ([], 1)
+    rows, _ = scan(5)
+    assert pd.isna(rows[0][1]["earnings_yield"])
+    assert scan(6) == ([], 1)
+
+
+def test_skip_check_selects_by_score():
+    from jarvis.apex.scan import ScanState
+
+    previous = ScanState(as_of="", conviction={"AAA": .1, "ZZZ": .9, "BBB": .8})
+    assert previous.top_symbols(2) == ["ZZZ", "BBB"]

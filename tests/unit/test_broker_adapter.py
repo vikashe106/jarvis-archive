@@ -471,3 +471,22 @@ def test_report_renders_without_credentials(broker) -> None:
     text = report.render()
     assert "PASSED" in text
     assert ACCOUNT not in text
+
+
+@pytest.mark.parametrize("payload", [
+    {}, {"data": None}, {"data": {"total_value": "broken"}},
+    {"data": {"total_value": "NaN"}}, {"data": {"total_value": "Infinity"}},
+    {"data": {"total_value": "0", "account_number": "different"}},
+    {"error": "failed", "data": {"total_value": "0"}},
+    {"data": {"total_value": "1", "currency": "CAD"}},
+    {"next_cursor": "more", "data": {"total_value": "10"}},
+])
+def test_invalid_portfolio_does_not_become_a_zero_balance(payload):
+    broker = RobinhoodBroker(FakeClient(get_portfolio=payload), "fixture")
+    with pytest.raises(BrokerAdapterError):
+        broker.get_portfolio(with_positions=False)
+
+
+def test_reported_zero_balance_is_distinct_from_a_missing_balance():
+    broker = RobinhoodBroker(FakeClient(get_portfolio={"data": {"total_value": "0"}}), "fixture")
+    assert broker.get_portfolio(with_positions=False).total_value == Decimal("0")

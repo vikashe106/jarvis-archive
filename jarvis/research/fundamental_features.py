@@ -308,7 +308,7 @@ def _lag_features(
     change = (
         lag - float(np.median(prior_lags)) if len(prior_lags) >= 3 else None
     )
-    restated = float(company.was_restated(concept, latest.period_end))
+    restated = float(company.was_restated(concept, latest.period_end, as_of=as_of, selected=latest))
     return lag, change, restated, latest
 
 

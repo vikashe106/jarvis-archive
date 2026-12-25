@@ -82,6 +82,17 @@ class JobResult:
         return self.status is JobStatus.OK
 
 
+ACCOUNT_MONITORS = ("loss_limits", "reconcile", "position_monitor")
+
+
+@dataclass(frozen=True)
+class MonitorReport:
+    """An adverse observation is a completed check. Keep polling for recovery."""
+
+    detail: str
+    clear: bool
+
+
 @dataclass
 class ScheduledJob:
     """One thing the scheduler does, and how often.
@@ -94,7 +105,7 @@ class ScheduledJob:
 
     name: str
     interval_seconds: float
-    run: Callable[[], str]
+    run: Callable[[], str | MonitorReport]
     market_hours_only: bool = True
     max_consecutive_failures: int = 5
 
@@ -112,6 +123,7 @@ class ScheduledJob:
     total_runs: int = 0
     total_failures: int = 0
     disabled_reason: str = ""
+    monitor_clear: bool | None = None
 
     def __post_init__(self) -> None:
         # A cadence defined relative to the close knows whether it needs the
@@ -190,24 +202,31 @@ class ScheduledJob:
             # tick aborted, taking every job registered after it with it.
             # earnings_calendar and apex_snapshot had 0 runs and 0 failures for
             # a fortnight because of this.
+            self.monitor_clear = None
             produced = self.run()
+            if isinstance(produced, MonitorReport):
+                self.monitor_clear = produced.clear is True
+                produced = produced.detail
             detail = produced if isinstance(produced, str) else (
                 "" if produced is None else str(produced)
             )
         except Exception as exc:
             self.consecutive_failures += 1
             self.total_failures += 1
+            failure = type(exc).__name__
+            if self.name not in ACCOUNT_MONITORS:
+                failure += f": {str(exc)[:200]}"
             if self.consecutive_failures >= self.max_consecutive_failures:
                 self.disabled_reason = (
                     f"{self.consecutive_failures} consecutive failures; "
-                    f"last was {type(exc).__name__}: {exc}"
+                    f"last was {failure}"
                 )
             return JobResult(
                 self.name,
                 JobStatus.FAILED,
                 now,
                 duration_seconds=(utc_now() - started).total_seconds(),
-                detail=f"{type(exc).__name__}: {str(exc)[:200]}",
+                detail=failure,
             )
 
         self.consecutive_failures = 0
@@ -244,7 +263,11 @@ class SchedulerHealth:
         """
         out = []
         for job in self.jobs:
-            if job.is_disabled or job.last_success is None:
+            if job.is_disabled:
+                continue
+            if job.last_success is None:
+                if job.consecutive_failures:
+                    out.append(f"{job.name} (failed without a successful run)")
                 continue
             # Staleness is defined against an interval. A once-a-day or
             # event-driven job has none, and reporting it stale between firings
@@ -265,7 +288,10 @@ class SchedulerHealth:
 
     @property
     def is_healthy(self) -> bool:
-        return not self.disabled_jobs and not self.stale_jobs
+        return not self.disabled_jobs and not self.stale_jobs and all(
+            j.monitor_clear is True and not j.consecutive_failures
+            for j in self.jobs if j.name in ACCOUNT_MONITORS
+        )
 
     def render(self) -> str:
         lines = [
@@ -280,13 +306,20 @@ class SchedulerHealth:
         for job in self.jobs:
             last = f"{job.last_success:%H:%M:%S}" if job.last_success else "never"
             flag = "  DISABLED" if job.is_disabled else ""
+            if not flag and job.name in ACCOUNT_MONITORS and (
+                job.monitor_clear is not True or job.consecutive_failures
+            ):
+                flag = "  CHECK REQUIRED"
             lines.append(
                 f"  {job.name:<24}{job.schedule:>22}"
                 f"{job.total_runs:>7}{job.total_failures:>7}  {last}{flag}"
             )
         for job in self.jobs:
             if job.is_disabled:
-                lines.append(f"    {job.name}: {job.disabled_reason}")
+                if job.name in ACCOUNT_MONITORS:
+                    lines.append(f"    {job.name}: {job.consecutive_failures} failures, review required")
+                else:
+                    lines.append(f"    {job.name}: {job.disabled_reason}")
         if self.stale_jobs:
             lines.append("\n  STALE:")
             lines.extend(f"    {s}" for s in self.stale_jobs)
@@ -324,7 +357,7 @@ class Scheduler:
     # pass and exit" behave like a scheduler rather than like a loop with
     # amnesia.
 
-    def save_state(self, path: Path) -> None:
+    def save_state(self, path: Path) -> bool:
         """Write per-job timing and failure counts. Never raises.
 
         A scheduler that refuses to run because it could not write its
@@ -343,6 +376,8 @@ class Scheduler:
                     "total_runs": job.total_runs,
                     "total_failures": job.total_failures,
                     "disabled_reason": job.disabled_reason,
+                    **({"monitor_clear": job.monitor_clear}
+                       if job.name in ACCOUNT_MONITORS else {}),
                 }
                 for job in self.jobs
             },
@@ -352,20 +387,20 @@ class Scheduler:
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             tmp.replace(path)
+            return True
         except (OSError, ValueError):
             # ValueError as well as OSError: a path containing a null byte
             # raises the former, and "never raises" has to mean it. A scheduler
             # that refuses to run because it could not write its bookkeeping is
             # worse than one that repeats a job.
-            pass
+            return False
 
-    def load_state(self, path: Path) -> None:
-        """Restore per-job state. Missing or corrupt state starts fresh.
+    def load_state(self, path: Path) -> bool:
+        """Restore scheduling metadata. Return false if recovery is unsafe.
 
-        Jobs are matched by name. A name in the file with no matching job is
-        ignored (the job was removed) and a job with no entry starts clean (it
-        was added) -- neither is an error, and treating either as one would mean
-        editing the job list breaks the scheduler.
+        Ordinary jobs are matched by name and new ones start clean.
+        Account monitors require a stored disablement field so a truncated
+        checkpoint cannot silently re-enable them.
 
         A disabled job stays disabled across a restart. That is deliberate: a
         job disables itself after repeated failure, the usual cause is something
@@ -375,10 +410,18 @@ class Scheduler:
         """
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, ValueError):
-            return
+        except (OSError, ValueError):
+            return False
 
-        saved = payload.get("jobs") or {}
+        saved = payload.get("jobs") if isinstance(payload, dict) else None
+        if not isinstance(saved, dict):
+            return False
+        for job in self.jobs:
+            entry = saved.get(job.name)
+            if job.name in ACCOUNT_MONITORS and (
+                not isinstance(entry, dict) or not isinstance(entry.get("disabled_reason"), str)
+            ):
+                return False  # a missing row cannot authorize reactivation
         self.cycles = int(payload.get("cycles") or 0)
         for job in self.jobs:
             entry = saved.get(job.name)
@@ -390,6 +433,9 @@ class Scheduler:
             job.total_runs = int(entry.get("total_runs") or 0)
             job.total_failures = int(entry.get("total_failures") or 0)
             job.disabled_reason = str(entry.get("disabled_reason") or "")
+            clear = entry.get("monitor_clear") if job.name in ACCOUNT_MONITORS else None
+            job.monitor_clear = clear if isinstance(clear, bool) else None
+        return True
 
     def trigger(self, name: str) -> None:
         """Fire an event-driven job by name on the next tick.

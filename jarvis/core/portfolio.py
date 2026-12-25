@@ -53,9 +53,16 @@ class Position(Provenanced):
     @property
     def sellable_quantity(self) -> Decimal:
         """Shares that can actually be sold right now."""
+        held = (
+            self.shares_held_for_sells, self.shares_held_for_grants,
+            self.shares_held_for_options, self.shares_held_for_transfer,
+        )
+        if any(q < ZERO for q in held):
+            return ZERO
+        remaining = self.quantity - sum(held, ZERO)
         if self.shares_available_for_sells is not None:
-            return self.shares_available_for_sells
-        return max(ZERO, self.quantity - self.shares_held_for_sells)
+            remaining = min(remaining, self.shares_available_for_sells)
+        return max(ZERO, remaining)
 
     @property
     def is_fractional(self) -> bool:
@@ -189,6 +196,14 @@ class PortfolioState(Provenanced):
             out[key] = out.get(key, ZERO) + (p.market_value or ZERO)
         return out
 
+    @property
+    def unpriced_positions(self) -> tuple[str, ...]:
+        """Missing marks cannot provide evidence of unused capacity."""
+        return tuple(
+            p.symbol for p in self.positions if p.quantity != ZERO
+            and (p.last_price is None or not p.last_price.is_finite() or p.last_price <= ZERO)
+        )
+
     def deployable_capital(self, live_capital_limit: Decimal | None) -> Decimal:
         """Capital JARVIS may actually put to work.
 
@@ -197,7 +212,7 @@ class PortfolioState(Provenanced):
         capital already deployed, so extra buying power appearing in the account
         never widens JARVIS's mandate. An unset limit means zero, not unlimited.
         """
-        if live_capital_limit is None:
+        if live_capital_limit is None or self.unpriced_positions:
             return ZERO
         remaining_mandate = live_capital_limit - self.gross_exposure
         return max(ZERO, min(self.buying_power, remaining_mandate))

@@ -14,7 +14,8 @@ Re-verify a row when its venue's code changes, and at least quarterly.
 ## Brokerage
 
 > **The Webull sections below are RETIRED (operator, 2026-12-10)**: kept as a record
-> of what was verified while it ran. Robinhood is the only broker.
+> of what was verified while it ran. Robinhood is the only real-money broker. The registered paper experiment uses two Alpaca paper
+> accounts (`docs/PAPER_TIMING_EXPERIMENT.md`).
 
 ### Webull sandbox, INDIVIDUAL_CASH (APEX paper book)
 | Capability | Status |

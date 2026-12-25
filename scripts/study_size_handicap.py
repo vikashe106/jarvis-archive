@@ -50,11 +50,13 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from jarvis.paths import data_root
 from jarvis.statistics.significance import mean_significance
 from jarvis.storage.bars import total_return_adjust
 
-PANEL = Path("data/panels/swing_panel_10y.parquet")
-BARS = Path("data/historical/daily")
+# The configured data root, so the study runs from a worktree too.
+PANEL = data_root() / "panels/swing_panel_10y.parquet"
+BARS = data_root() / "historical/daily"
 HORIZON = "fwd_ret_20d"
 HOLD = 20
 
@@ -81,12 +83,22 @@ def spy_forward() -> pd.Series:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--min-per-day", type=int, default=200)
+    ap.add_argument("--panel", default=str(PANEL),
+                    help="panel parquet; a bare name is read from the data root's panels/")
+    ap.add_argument("--until", default=None,
+                    help="last date to include (YYYY-MM-DD), to compare panels on common dates")
     args = ap.parse_args()
+    panel = Path(args.panel)
+    if not panel.is_absolute() and not panel.exists():
+        panel = data_root() / "panels" / panel
+    print(f"panel: {panel}")
 
     frame = pd.read_parquet(
-        PANEL, columns=["symbol", "date", HORIZON, "dollar_volume"]
+        panel, columns=["symbol", "date", HORIZON, "dollar_volume"]
     ).dropna(subset=[HORIZON, "dollar_volume"])
     frame[HORIZON] = frame[HORIZON].astype("float32")
+    if args.until:
+        frame = frame[pd.to_datetime(frame["date"]) <= pd.Timestamp(args.until)]
     counts = frame.groupby("date")["symbol"].transform("size")
     frame = frame[counts >= args.min_per_day].copy()
 

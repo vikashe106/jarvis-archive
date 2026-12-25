@@ -10,6 +10,7 @@ quietly.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from decimal import Decimal
 
 import pytest
@@ -136,7 +137,22 @@ def run_entry(
 @pytest.fixture
 def live_engine(tmp_path, portfolio, monkeypatch, now):
     monkeypatch.setattr("jarvis.execution.engine.utc_now", lambda: now)
-    monkeypatch.setattr(RiskState, "load_default", staticmethod(RiskState))
+    live = tmp_path / "live"
+    live.mkdir()
+    path = live / "risk_state.json"
+    monkeypatch.setattr("jarvis.risk.breakers.DEFAULT_STATE_PATH", path)
+    RiskState().save(path)
+    jobs = {name: {"last_success": now.isoformat(), "monitor_clear": True}
+            for name in ("loss_limits", "position_monitor", "reconcile")}
+    (live / "scheduler_state.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+    from jarvis.risk.loss_limits import MONITORED_ACCOUNT, EquityMarks
+
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real/flows.jsonl").write_text("", encoding="utf-8")
+    marks = EquityMarks(live / "equity_marks.json", account=MONITORED_ACCOUNT)
+    marks.observe(Decimal("5000"), now)
+    marks.basis_at = now
+    assert marks.save()
     monkeypatch.setattr(SubmitterSpy, "account_number", portfolio.account_number)
     settings = Settings.model_construct(
         autonomous_trading_enabled=True, live_capital_limit_usd=Decimal("5000"),
@@ -359,6 +375,10 @@ def test_an_exit_survives_a_tripped_breaker(
     engine, entry_signal, portfolio, fresh_quote
 ) -> None:
     """A halt must stop new risk, never trap existing risk."""
+    from jarvis.core.enums import CircuitBreakerReason
+
+    engine.risk_manager.state.trip(CircuitBreakerReason.DRAWDOWN_LIMIT)
+    assert engine.risk_manager.state.new_risk_blocked()
     exit_signal = entry_signal.model_copy(update={
         "symbol": "HELD", "direction": SignalDirection.EXIT,
     })
@@ -854,3 +874,94 @@ def test_approval_does_not_restart_quote_age(
     with pytest.raises(SubmissionRefused, match="expired"):
         run_sync(live_engine.submit(outcome, proposal.intent, spy))
     assert spy.never_called
+
+
+def test_exit_honors_holds_and_risk_veto(
+    engine, entry_signal, portfolio, fresh_quote, now, monkeypatch
+) -> None:
+    signal = entry_signal.model_copy(update={"symbol": "HELD", "direction": SignalDirection.EXIT})
+    quote = fresh_quote.model_copy(update={"symbol": "HELD"})
+    held = portfolio.position("HELD").model_copy(update={
+        "quantity": Decimal(40), "shares_available_for_sells": None,
+        "shares_held_for_sells": Decimal(1), "shares_held_for_grants": Decimal(5),
+        "shares_held_for_options": Decimal(3), "shares_held_for_transfer": Decimal(30),
+    })
+    account = portfolio.model_copy(update={"positions": (held,)})
+    result = engine.evaluate_exit(TradeProposal(signal=signal), account, quote, now=now)
+    assert result.risk_decision.is_approved
+    assert result.final_quantity == 1
+    assert held.model_copy(update={"shares_available_for_sells": Decimal(40)}).sellable_quantity == 1
+    veto = engine.risk_manager._reject(["synthetic veto"], ["exit_path"])
+    monkeypatch.setattr(engine.risk_manager, "evaluate_exit", lambda *a, **k: veto)
+    result = engine.evaluate_exit(TradeProposal(signal=signal), account, quote, now=now)
+    assert result.risk_decision == veto
+    assert not result.cleared_for_submission
+    assert not result.final_quantity
+
+
+@pytest.mark.parametrize("mark", [None, Decimal("0"), Decimal("-1")])
+def test_missing_position_mark_cannot_free_capital(
+    engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now, mark
+) -> None:
+    held = portfolio.position("HELD").model_copy(update={"last_price": mark})
+    account = portfolio.model_copy(update={"positions": (held,)})
+    assert not account.deployable_capital(Decimal(5000))
+    result = run_entry(engine, proposal, strategy, account, regime, fresh_quote, clear_state, now=now)
+    assert not result.cleared_for_submission
+    assert "missing position marks" in str(result.blockers)
+
+
+@pytest.mark.parametrize("interrupt", ["before", "during"])
+def test_monitoring_required_until_dispatch(
+    live_engine, engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now,
+    tmp_path, interrupt,
+):
+    state = tmp_path / "live/scheduler_state.json"
+    result = run_entry(engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now=now)
+    spy = SubmitterSpy()
+    if interrupt == "before":
+        state.write_text("{}", encoding="utf-8")
+    else:
+        live_engine.journal = lambda *_: state.write_text("{}", encoding="utf-8")
+    with pytest.raises(SubmissionRefused, match="account monitoring"):
+        run_sync(live_engine.submit(result, intent_for(Decimal("1"), now), spy))
+    assert spy.never_called
+
+
+def test_catalyst_evidence_reaches_review_without_weakening_live_checks(
+    engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
+):
+    from jarvis.apex.catalyst_paper import CatalystPolicy, evidence_for_review, intake
+    from jarvis.research.context import Event
+
+    event = Event(proposal.signal.symbol, "filing:8-K:2.02", now.isoformat(), "Earnings",
+                  "SEC EDGAR 0000000001-26-000001", "high", "positive", True,
+                  "https://www.sec.gov/Archives/edgar/data/1/000000000126000001/", now.isoformat())
+    row = dict(vars(event), id=event.id)
+    signal = intake([row], {}, start=now, policy=CatalystPolicy(), as_of=now)[0][0]
+    events = evidence_for_review(signal, [row], now)
+    assert len(events) == 1 and events[0].may_increase_exposure()
+    assert not evidence_for_review(signal, [dict(row, source="other")], now)
+    assert not evidence_for_review(signal, [row], now - dt.timedelta(seconds=1))
+    assert not evidence_for_review(dict(signal, symbol="OTHER"), [row], now)
+    assert not evidence_for_review(signal, [], now)
+    assert not evidence_for_review(signal, [row, row], now)
+    proposal.signal = proposal.signal.model_copy(update={"catalyst_event_ids": (event.id,)})
+
+    def check(items):
+        fresh = TradeProposal(signal=proposal.signal, shadow=False, intent=intent_for(Decimal("1"), now))
+        result = run_entry(engine, fresh, strategy, portfolio, regime, fresh_quote, clear_state,
+                           now=now, events=items)
+        assert result.review is not None
+        return [f for f in result.review.critical_findings if f.category == "evidence"]
+
+    assert check(events)  # a live-mode fixture must not accept this paper handoff
+    engine.risk_manager.trading_mode = TradingMode.SHADOW
+    assert not check(events)
+    assert check([])
+    assert check([events[0].model_copy(update={"tickers": ("OTHER",)})])
+    assert check([events[0].model_copy(update={"ingested_at": now + dt.timedelta(seconds=1)})])
+    row["confirmed"] = False
+    unconfirmed = intake([row], {}, start=now, policy=CatalystPolicy(), as_of=now)[0][0]
+    items = evidence_for_review(unconfirmed, [row], now)
+    assert len(items) == 1 and check(items)

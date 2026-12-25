@@ -1,0 +1,49 @@
+{
+ "_doc": "Dated, sourced terminal events for securities whose local bar file is known to be wrong past a date. Each entry ends the security at last_trade; bars after it belong to a different instrument (ticker reuse) or are vendor placeholders. value_per_share null means the true payment is not documented here and the last traded close is used as a proxy, which the backtest reports. Add an entry only with a source a reader can open.",
+ "events": [
+  {
+   "symbol": "BNKU",
+   "kind": "issuer_call",
+   "last_trade": "2024-07-24",
+   "settlement": "2024-07-25",
+   "value_per_share": null,
+   "value_basis": "Redemption amount is the average indicative note value over a five-day measurement period; not documented here. Last traded close 36.13 (Tiingo and EODHD agree) is the proxy.",
+   "successor": "Ticker reissued 2025-02-20 as a different note; EODHD lists the called series as BNKU_old (ISIN US0636798235, CUSIP 063679823).",
+   "source": "https://newsroom.bmo.com/2024-07-08-BMO-Announces-Redemption-of-Four-Exchange-Traded-Notes-ETNs",
+   "verified": "2026-12-15"
+  },
+  {
+   "symbol": "BNKD",
+   "kind": "issuer_call",
+   "last_trade": "2024-07-24",
+   "settlement": "2024-07-25",
+   "value_per_share": null,
+   "value_basis": "Same BMO notice as BNKU; last traded close is the proxy.",
+   "successor": "Bar file resumes after a gap; the audit flags a suspected identity change.",
+   "source": "https://newsroom.bmo.com/2024-07-08-BMO-Announces-Redemption-of-Four-Exchange-Traded-Notes-ETNs",
+   "verified": "2026-12-15"
+  },
+  {
+   "symbol": "NRGU",
+   "kind": "issuer_call",
+   "last_trade": "2024-07-24",
+   "settlement": "2024-07-25",
+   "value_per_share": null,
+   "value_basis": "Same BMO notice as BNKU; last traded close is the proxy.",
+   "successor": "Bar file resumes after a gap; the audit flags a suspected identity change.",
+   "source": "https://newsroom.bmo.com/2024-07-08-BMO-Announces-Redemption-of-Four-Exchange-Traded-Notes-ETNs",
+   "verified": "2026-12-15"
+  },
+  {
+   "symbol": "NRGD",
+   "kind": "issuer_call",
+   "last_trade": "2024-07-24",
+   "settlement": "2024-07-25",
+   "value_per_share": null,
+   "value_basis": "Same BMO notice as BNKU; last traded close is the proxy.",
+   "successor": "Bar file resumes after a gap; the audit flags a suspected identity change.",
+   "source": "https://newsroom.bmo.com/2024-07-08-BMO-Announces-Redemption-of-Four-Exchange-Traded-Notes-ETNs",
+   "verified": "2026-12-15"
+  }
+ ]
+}

@@ -331,3 +331,46 @@ def test_sources_are_counted_point_in_time_when_shares_are_fixed() -> None:
     assert count_sources(evs, sig, until=et(MON, 10), policy=P) == 2
     assert count_sources(evs, sig, until=et(MON, 12), policy=P) == 3
     assert count_sources([], sig, until=et(MON, 12), policy=P) == 1
+
+
+def test_intake_requires_admissible_public_time_and_unique_source_identity():
+    now = et(MON, 10)
+    early = event("a", lag=dt.timedelta(seconds=-1))
+    future = event("b", seen=now + dt.timedelta(minutes=2))
+    good = event("c")
+    fresh, suppressed = intake([early, future, good, good], {}, start=START, policy=P, as_of=now)
+    assert [r["signal_id"] for r in fresh] == ["c"]
+    assert [r["signal_id"] for r in suppressed] == ["a"]
+    fresh, suppressed = intake([good, dict(good, symbol="OTHER"), event("d", "BBB")],
+                               {}, start=START, policy=P, as_of=now)
+    assert [r["signal_id"] for r in fresh] == ["d"]
+    assert [(s["signal_id"], s["reason"]) for s in suppressed] == [("c", "conflicting catalyst identity")]
+
+
+@pytest.mark.parametrize("state", ["HELD", "PENDING", "SENT"])
+def test_pending_buy_prevents_premature_terminal_state(state):
+    signal = _signal()
+    signal["status"]["alert"] = state
+    assert settle(signal, "alert", held=False, pending_buy=True, now=et(MON, 15), policy=P) is None
+    assert signal["status"]["alert"] == state
+
+
+def test_control_cannot_create_or_replace_the_alert_reference():
+    signal = _signal()
+    assert not bars_fresh(MON, MON, P)
+    assert not bars_fresh(MON + dt.timedelta(days=1), MON, P)
+    delayed = dt.datetime.fromisoformat(signal["control_slot"])
+    assert fix_levels(signal, Decimal("100"), .4, delayed, P) is None
+    signal["levels"] = fix_levels(signal, Decimal("100"), .4, et(MON, 10), P)
+    assert signal["levels"]
+    assert fix_levels(signal, Decimal("110"), .4, et(MON, 11), P) is None
+
+
+def test_old_or_undated_trade_cannot_borrow_quote_time(fresh_quote, now):
+    from jarvis.apex.catalyst_paper import timely_trade
+
+    fresh = fresh_quote.model_copy(update={"last_trade_time": now})
+    assert timely_trade(fresh, fresh.symbol, now)
+    for when in (None, now + dt.timedelta(seconds=1), now - dt.timedelta(seconds=20)):
+        quote = fresh.model_copy(update={"last_trade_time": when})
+        assert not timely_trade(quote, quote.symbol, now)

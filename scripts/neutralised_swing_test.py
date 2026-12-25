@@ -1,37 +1,4 @@
-"""Is anything left in the slow-trend signal once its exposures are removed?
-
-The naive version of this signal was rejected: a long-only top decile of
-`slope_ma_200` returns 29% a year gross and has no alpha, because the factors
-explain 86% of its variance -- market beta 1.10, momentum 0.56, size 0.58,
-profitability -0.70.
-
-That rejection leaves one question open, and it is the interesting one. A
-portfolio can load on momentum either because the signal *is* momentum, or
-because the signal contains real information that happens to correlate with it.
-The two are distinguished by neutralising: if slow trend carries anything
-independent, a high-slope name should beat a low-slope name that has the *same*
-momentum.
-
-Three variants, each built to hold a different exposure constant.
-
-**Momentum-neutral.** Split the cross-section into five buckets by trailing
-60-day return, rank within each bucket, and take the top fifth of every bucket.
-The result holds the same number of names and spans the momentum spectrum, so a
-surviving edge cannot be momentum.
-
-**Sector-neutral.** The same construction within sector. Sector coverage is
-partial, so UNKNOWN is treated as its own bucket rather than dropped -- dropping
-it would silently restrict the test to the large, well-known names that SEC
-metadata resolves most reliably.
-
-**Volatility-neutral.** Within trailing 60-day volatility buckets, because the
--0.70 profitability loading and the 1.10 market beta both hint that the raw
-signal is selecting high-beta names, and beta and volatility are close cousins.
-
-A neutralised portfolio that keeps its return has found something. One that
-loses it has confirmed that the exposure was the return, which is the more
-likely outcome and the more useful one to have measured rather than assumed.
-"""
+"""Exploratory sector, volatility and momentum bucket comparisons."""
 
 from __future__ import annotations
 
@@ -45,20 +12,26 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from jarvis.paths import data_root
 from jarvis.research.factor_model import FactorSet, attribute
+from jarvis.research.swing_book import (
+    COST_PER_SIDE,
+    STRICT,
+    GapPolicy,
+    PriceHistory,
+    simulate,
+)
 
-REPO = Path(__file__).resolve().parent.parent
-PANEL = REPO / "data/panels/swing_panel.parquet"
-FACTORS = REPO / "data/reference/fama_french_daily.parquet"
-COST_PER_SIDE = 0.001087
+PANEL = data_root() / "panels/swing_panel.parquet"
+FACTORS = data_root() / "reference/fama_french_daily.parquet"
 
 
 def select_plain(group: pd.DataFrame, feature: str, fraction: float) -> pd.Index:
-    row = group[["symbol", feature]].dropna()
+    row = group.loc[np.isfinite(group[feature]), ["symbol", feature]]
     if len(row) < 50:
         return pd.Index([])
     k = max(int(len(row) * fraction), 5)
-    return pd.Index(row.sort_values(feature, ascending=False).head(k)["symbol"])
+    return pd.Index(row.sort_values([feature, "symbol"], ascending=[False, True]).head(k)["symbol"])
 
 
 def select_neutral(
@@ -69,7 +42,8 @@ def select_neutral(
     if len(frame) < 50:
         return pd.Index([])
 
-    if frame[control].dtype == object:
+    frame = frame[np.isfinite(frame[feature])]
+    if not pd.api.types.is_numeric_dtype(frame[control]):
         keys = frame[control]
     else:
         try:
@@ -82,7 +56,7 @@ def select_neutral(
         if len(bucket) < 5:
             continue
         k = max(int(len(bucket) * fraction), 1)
-        chosen.append(bucket.sort_values(feature, ascending=False).head(k)["symbol"])
+        chosen.append(bucket.sort_values([feature, "symbol"], ascending=[False, True]).head(k)["symbol"])
     return pd.Index(pd.concat(chosen)) if chosen else pd.Index([])
 
 
@@ -93,129 +67,66 @@ def run_portfolio(
     fraction: float,
     control: str | None,
     buckets: int,
+    *, prices: PriceHistory | None = None, policy: GapPolicy = STRICT, report: list | None = None,
 ) -> tuple[list[dt.date], np.ndarray]:
-    """Daily returns, one-session implementation lag, cohorts averaged.
+    if not 0 < fraction <= 1:
+        raise ValueError("Fraction must be in (0, 1]")
 
-    Averaged, never summed: `horizon` overlapping cohorts summed would report
-    the returns of a `horizon`-times levered book, a mistake this project has
-    already made once and measured at a market beta of 2.85.
-    """
-    dates = sorted(panel["date"].unique())
-    prices = panel.pivot_table(index="date", columns="symbol", values="close")
-    realised = prices / prices.shift(1) - 1.0
-    by_date = dict(list(panel.groupby("date")))
+    def select(group: pd.DataFrame) -> pd.Index:
+        if control is None:
+            return select_plain(group, feature, fraction)
+        return select_neutral(group, feature, fraction, control, buckets)
 
-    holdings: list[tuple[int, pd.Index]] = []
-    pending: pd.Index | None = None
-    out_dates, out_returns = [], []
-
-    for date in dates:
-        if holdings and date in realised.index:
-            today = realised.loc[date]
-            cohort_returns = [
-                float(today.reindex(symbols).dropna().mean())
-                for _, symbols in holdings
-            ]
-            cohort_returns = [r for r in cohort_returns if np.isfinite(r)]
-            if cohort_returns:
-                out_dates.append(date)
-                out_returns.append(float(np.mean(cohort_returns)))
-
-        holdings = [(age + 1, s) for age, s in holdings if age + 1 < horizon]
-        if pending is not None and len(pending):
-            holdings.append((0, pending))
-        pending = None
-
-        group = by_date.get(date)
-        if group is not None:
-            pending = (
-                select_plain(group, feature, fraction)
-                if control is None
-                else select_neutral(group, feature, fraction, control, buckets)
-            )
-
-    returns = np.asarray(out_returns, dtype="float64")
-    returns = returns - (2.0 * COST_PER_SIDE / horizon)
-    return out_dates, returns
+    book = simulate(panel, select, horizon, prices=prices, policy=policy)
+    if not book.entries:
+        raise ValueError("No eligible entries")
+    if report is not None:
+        report.append(book.data_report())
+    return book.dates, book.net
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--panel", type=Path, default=PANEL)
     parser.add_argument("--feature", default="slope_ma_200")
     parser.add_argument("--horizon", type=int, default=20)
     parser.add_argument("--fraction", type=float, default=0.20)
+    parser.add_argument("--max-stale", type=int, default=0)
+    parser.add_argument("--terminal-recovery", type=float, default=None)
     args = parser.parse_args()
-
-    # Column-selective: a ten-year panel is several gigabytes and this
-    # reads a handful of columns from it.
-    panel = pd.read_parquet(
-        PANEL,
-        columns=["date", "symbol", "close", "sector", "ret_60d",
-                 "vol_60d", args.feature],
-    )
-    factor_set = FactorSet(pd.read_parquet(FACTORS).set_index("date"))
-
-    variants = [
-        ("raw (no neutralisation)", None, 0),
-        ("momentum-neutral (ret_60d)", "ret_60d", 5),
-        ("volatility-neutral (vol_60d)", "vol_60d", 5),
-        ("sector-neutral", "sector", 0),
-    ]
-
-    print(f"NEUTRALISED TESTS: {args.feature}, {args.horizon}-day hold, "
-          f"top {args.fraction:.0%} of each bucket")
-    print("net of 10.87bps per side, measured on this account")
-    print("=" * 78)
-
-    rows = []
-    for name, control, buckets in variants:
-        dates, returns = run_portfolio(
-            panel, args.feature, args.horizon, args.fraction, control, buckets
-        )
-        if len(returns) < 60:
-            print(f"\n{name}: too few days ({len(returns)})")
-            continue
-        result = attribute(returns, dates, factor_set)
-        rows.append(
-            {
-                "variant": name,
-                "annual_pct": float(returns.mean()) * 252 * 100,
-                "alpha_annual_pct": result.annualised_alpha * 100,
-                "alpha_t": result.alpha_t,
-                "alpha_p": result.alpha_p,
-                "beta_mkt": result.betas.get("Mkt-RF", float("nan")),
-                "beta_mom": result.betas.get("Mom", float("nan")),
-                "r2": result.r_squared,
-                "n": result.n_observations,
-            }
-        )
-
-    frame = pd.DataFrame(rows)
-    print(f"\n  {'variant':<30}{'return':>9}{'alpha':>9}{'t':>7}{'p':>8}"
-          f"{'b_mkt':>8}{'b_mom':>8}{'R2':>7}")
-    for row in frame.itertuples():
-        print(f"  {row.variant:<30}{row.annual_pct:>8.2f}%{row.alpha_annual_pct:>8.2f}%"
-              f"{row.alpha_t:>7.2f}{row.alpha_p:>8.4f}{row.beta_mkt:>8.2f}"
-              f"{row.beta_mom:>8.2f}{row.r2:>7.3f}")
-
-    print("\n" + "=" * 78)
-    survivors = frame[(frame["alpha_annual_pct"] > 0) & (frame["alpha_p"] < 0.05)]
-    if survivors.empty:
-        print("No variant produces alpha distinguishable from zero.")
-        print()
-        print("Neutralising momentum removes the return without revealing any")
-        print("residual skill, which is what it looks like when a signal does not")
-        print("merely correlate with a factor but IS that factor measured a")
-        print("different way. The slow moving-average family is a momentum")
-        print("estimator built from moving averages instead of from a 12-1 month")
-        print("return, and it inherits the factor's payoff and its absence of")
-        print("alpha together.")
-    else:
-        print("A variant kept positive alpha. Treat with suspicion, not relief:")
-        print("this is a 2.4-year sample containing one market regime, and the")
-        print("next steps are a block-permutation placebo, out-of-sample")
-        print("confirmation, and correction for the variants tested here.")
-        print(survivors.to_string(index=False))
+    policy = GapPolicy(args.max_stale, args.terminal_recovery)
+    print(f"Gap policy: max_stale={policy.max_stale}, terminal_recovery={policy.terminal_recovery}")
+    columns = ["date", "symbol", "sector", "ret_60d", "vol_60d", args.feature]
+    panel = pd.read_parquet(args.panel, columns=list(dict.fromkeys(columns)))
+    factors = FactorSet(pd.read_parquet(FACTORS).set_index("date"))
+    variants = [("raw", None, 0), ("momentum", "ret_60d", 5),
+                ("volatility", "vol_60d", 5), ("sector", "sector", 0)]
+    print(f"EXPLORATORY  {args.feature}, {args.horizon} sessions, top {args.fraction:.0%} per bucket")
+    print(f"Net of {COST_PER_SIDE * 10000:.2f} bps per traded side. Cash earns zero. "
+          "Open cohorts marked at final close. Unadjusted for variant selection.")
+    try:
+        prices = PriceHistory.local(panel)
+        rows, reports = [], []
+        for name, control, buckets in variants:
+            dates, returns = run_portfolio(
+                panel, args.feature, args.horizon, args.fraction, control, buckets, prices=prices,
+                policy=policy, report=reports,
+            )
+            result = attribute(returns, dates, factors)
+            if result.n_observations < 60:
+                raise ValueError(f"{name} has fewer than 60 matched observations")
+            rows.append((name, returns.mean() * 252, result))
+    except ValueError as exc:
+        print(f"UNASSESSABLE  {exc}")
+        return 2
+    print(*rows[0][2].notes, sep="\n")
+    for (name, _, _), text in zip(rows, reports, strict=True):
+        print(f"{name}: {text}")
+    print("variant        full net   matched net     alpha      HAC t     nominal p      N")
+    for name, full, result in rows:
+        print(f"{name:<14}{full:>9.2%}{result.mean_return * 252:>14.2%}"
+              f"{result.annualised_alpha:>10.2%}{result.alpha_t:>11.2f}"
+              f"{result.alpha_p:>14.4g}{result.n_observations:>7}")
     return 0
 
 

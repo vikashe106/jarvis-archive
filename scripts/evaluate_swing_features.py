@@ -147,7 +147,8 @@ def decile_test(
     edge = (frame["decile"] - frame["universe"]).to_numpy(dtype="float64")
     variance, _ = newey_west_variance(edge, lags=horizon)
     se = float(np.sqrt(variance)) if variance > 0 else float("nan")
-    t = float(edge.mean()) / se if se and se > 0 else float("nan")
+    net_mean = float(edge.mean()) - ROUND_TRIP_COST
+    t = net_mean / se if se and se > 0 else float("nan")
     eff_n = overlapping_effective_size(len(edge), horizon)
     p = (
         2 * (1 - stats.t.cdf(abs(t), df=max(eff_n - 1, 1)))
@@ -156,7 +157,7 @@ def decile_test(
     )
     return {
         "edge_gross": float(edge.mean()),
-        "edge_net": float(edge.mean()) - ROUND_TRIP_COST,
+        "edge_net": net_mean,
         "t": t,
         "p": p,
     }
@@ -255,7 +256,8 @@ def main() -> int:
         if result["edge_net"] > 0 and result["p"] < 0.05:
             tradeable += 1
 
-    print(f"\n{tradeable} of {len(survivors)} keep a positive edge after costs.")
+    print(f"\n{tradeable} of {len(survivors)} have positive net means and nominal p < 0.05.")
+    print("Exploratory post-selection tests. These are not estimates of investable factor alpha.")
     if tradeable == 0:
         print("An IC that survives correction and dies against 21.6bps of cost is")
         print("a real statistical association and not a trade.")

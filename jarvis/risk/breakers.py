@@ -20,12 +20,16 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from jarvis.core.clock import ensure_aware, to_et, utc_now
 from jarvis.core.enums import CircuitBreakerReason
+from jarvis.paths import data_root
 
 # The one place risk state lives on disk.
 #
@@ -37,13 +41,30 @@ from jarvis.core.enums import CircuitBreakerReason
 # circuit-breaker job went on reporting `new risk blocked=False`, and the
 # shadow decision pipeline evaluated entries as though no halt existed.
 #
-# Nothing could have traded through it -- autonomy is off, no strategy is
-# approved, and the risk manager refuses every proposal on other grounds. But
-# the kill switch is the operator's last resort and it was not connected to the
-# code that would have to obey it.
-DEFAULT_STATE_PATH = (
-    Path(__file__).resolve().parents[2] / "data" / "live" / "risk_state.json"
-)
+# The halt must survive switches between worktrees and process restarts
+# regardless of the current autonomy setting or strategy approvals.
+DEFAULT_STATE_PATH = data_root() / "live" / "risk_state.json"
+
+
+@contextmanager
+def state_write_lock(path: Path) -> Iterator[None]:
+    """Serialize the entire read/change/replace, including across processes.
+
+    The OS releases the lock on close or process death. Keep the lock file
+    separate because the JSON itself is replaced atomically on each save.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 # Breakers that clear on their own once the relevant period rolls over.
 # Everything else requires an explicit operator reset.
@@ -88,6 +109,13 @@ class BreakerTrip(BaseModel):
         return (ensure_aware(now) if now else utc_now()) < expiry
 
 
+class ClearedTrip(BaseModel):
+    """Historical only. Never participates in active-trip decisions."""
+
+    trip: BreakerTrip
+    cleared_at: dt.datetime
+
+
 class RiskState(BaseModel):
     """Live risk posture: which breakers are tripped and whether trading is halted.
 
@@ -98,6 +126,7 @@ class RiskState(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     trips: list[BreakerTrip] = Field(default_factory=list)
+    cleared_trips: list[ClearedTrip] = Field(default_factory=list)
     manual_halt: bool = False
     manual_halt_reason: str = ""
     updated_at: dt.datetime = Field(default_factory=utc_now)
@@ -178,6 +207,10 @@ class RiskState(BaseModel):
                 f"actor={actor!r} refused"
             )
         before = len(self.trips)
+        cleared_at = utc_now()
+        self.cleared_trips.extend(
+            ClearedTrip(trip=t, cleared_at=cleared_at) for t in self.trips if t.reason is reason
+        )
         self.trips = [t for t in self.trips if t.reason is not reason]
         self.updated_at = utc_now()
         return before - len(self.trips)
@@ -215,11 +248,14 @@ class RiskState(BaseModel):
         A corrupt or unreadable state file is itself a reason to halt: JARVIS
         cannot prove it is safe to trade, so it assumes it is not.
         """
-        if not path.exists():
-            return cls()
         try:
-            return cls.model_validate_json(path.read_text(encoding="utf-8"))
+            state = cls.model_validate_json(path.read_text(encoding="utf-8"))
+            if path == DEFAULT_STATE_PATH and not {"trips", "manual_halt"} <= state.model_fields_set:
+                raise ValueError("incomplete operator state")
+            return state
         except (json.JSONDecodeError, ValueError, OSError) as exc:
+            if isinstance(exc, FileNotFoundError) and path != DEFAULT_STATE_PATH:
+                return cls()  # explicitly scoped, newly created research state
             state = cls()
             state.trip(
                 CircuitBreakerReason.STATE_INTEGRITY_UNCERTAIN,

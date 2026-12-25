@@ -262,7 +262,7 @@ class TestHardPolicyReconciliation:
             check_hard_policy=False,
         )
         assert book.refused_by_hard_policy == []
-        assert book.within_hard_policy is True
+        assert book.within_hard_policy is False
 
 
 class TestCliSizingComposition:

@@ -49,6 +49,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from jarvis.apex.leverage import variance_drag
+from jarvis.paths import reference
 from jarvis.risk.policy import RiskPolicy
 
 __all__ = [
@@ -280,6 +281,7 @@ class BookSizing:
     scaled_by: float = 1.0
     notes: list[str] = field(default_factory=list)
     refused_by_hard_policy: list[str] = field(default_factory=list)
+    allocation_checked: bool = False
 
     @property
     def held(self) -> list[PositionSize]:
@@ -287,7 +289,8 @@ class BookSizing:
 
     @property
     def within_hard_policy(self) -> bool:
-        return not self.refused_by_hard_policy
+        """Only the allocation checks. No stop or execution approval is implied."""
+        return self.allocation_checked and not self.refused_by_hard_policy
 
     def render(self) -> str:
         lines = [
@@ -310,7 +313,7 @@ class BookSizing:
         return "\n".join(lines)
 
 
-SECTORS_PATH = Path(__file__).resolve().parents[2] / "data/reference/sectors.json"
+SECTORS_PATH = reference("sectors.json")
 
 
 @lru_cache(maxsize=1)
@@ -518,6 +521,7 @@ def size_book(
             book.refused_by_hard_policy = reconcile_with_hard_policy(
                 book, policy=hard_policy
             )
+            book.allocation_checked = True
         except FileNotFoundError:
             # Refusing to size at all would be wrong -- this module is used in
             # research where no envelope is loaded. Saying nothing would be

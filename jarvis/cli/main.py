@@ -18,7 +18,7 @@ from jarvis import __version__
 from jarvis.config import get_settings
 from jarvis.core.enums import TradingMode
 from jarvis.providers.registry import run_health_checks
-from jarvis.risk.breakers import DEFAULT_STATE_PATH, RiskState
+from jarvis.risk.breakers import DEFAULT_STATE_PATH, RiskState, state_write_lock
 from jarvis.risk.policy import RiskPolicy
 
 # One canonical location, defined next to the state it describes. The CLI
@@ -50,16 +50,29 @@ def cmd_status(_: argparse.Namespace) -> int:
     for key, value in summary.items():
         print(f"{key:<{width}}{value}")
 
+    from jarvis.readiness import loss_reading, readiness_warnings
+    from jarvis.risk.loss_limits import LossStatus
+
     print(_banner("Risk"))
+    print(f"state file         {STATE_PATH}")
+    now = dt.datetime.now(dt.UTC)
+    status, observation = loss_reading(STATE_PATH.parent.parent, now)
+    if status is LossStatus.WITHIN_LIMITS:
+        print(f"  {observation}")
+    for warning in readiness_warnings(STATE_PATH.parent.parent, now):
+        print(f"  WARNING: {warning}")
     print(f"policy version     {policy.version} (checksum {policy.checksum()})")
     print(f"manual halt        {state.manual_halt}")
     active = state.active_trips()
     print(f"active breakers    {len(active)}")
     for reason in state.blocking_reasons():
         print(f"  - {reason}")
+    for event in state.cleared_trips[-3:]:
+        print(f"historical         {event.trip.reason.value} triggered {event.trip.tripped_at.isoformat()}, "
+              f"reset {event.cleared_at.isoformat()}")
 
     mode = settings.trading_mode
-    print(_banner("Autonomy"))
+    print(_banner("Autonomy configuration only (not authorization to trade)"))
     print(f"trading mode       {mode}")
     if mode is not TradingMode.LIVE:
         print("live trading is NOT active because:")
@@ -71,11 +84,12 @@ def cmd_status(_: argparse.Namespace) -> int:
 
 
 def cmd_stop_trading(args: argparse.Namespace) -> int:
-    state = RiskState.load(STATE_PATH)
-    state.halt(args.reason or "operator stop via CLI", by="operator")
-    state.save(STATE_PATH)
+    with state_write_lock(STATE_PATH):
+        state = RiskState.load(STATE_PATH)
+        state.halt(args.reason or "operator stop via CLI", by="operator")
+        state.save(STATE_PATH)
     print("TRADING HALTED. No new entry decision will be approved.")
-    print("Existing positions are still monitored; exits remain permitted.")
+    print("Exits remain permitted. Check monitor health separately.")
 
     # Said explicitly because the earlier wording implied more than the halt
     # does. The flag stops JARVIS from *deciding* to enter; it does not reach
@@ -99,9 +113,10 @@ def cmd_stop_trading(args: argparse.Namespace) -> int:
 
 
 def cmd_resume_trading(_: argparse.Namespace) -> int:
-    state = RiskState.load(STATE_PATH)
-    state.resume(actor="operator")
-    state.save(STATE_PATH)
+    with state_write_lock(STATE_PATH):
+        state = RiskState.load(STATE_PATH)
+        state.resume(actor="operator")
+        state.save(STATE_PATH)
     remaining = state.blocking_reasons()
     print("Manual halt lifted.")
     if remaining:
@@ -495,6 +510,8 @@ def _print_sized_book(ranked, volatility, prices, *, capital: float, top: int) -
     trimming the book to fit -- clipping would hide the operator's own
     aggression setting from them, and raising a limit would violate invariant 7.
     """
+    from decimal import Decimal
+
     from jarvis.apex.exits import gap_exposure, plan_exit, risk_scaled_size
     from jarvis.apex.sizing import reconcile_with_hard_policy, size_book
 
@@ -529,44 +546,55 @@ def _print_sized_book(ranked, volatility, prices, *, capital: float, top: int) -
     book = size_book(rows, capital_usd=capital, check_hard_policy=False)
 
     print()
-    print(_banner(f"sized on ${capital:,.2f}"))
+    print(_banner(f"Research targets on ${capital:,.2f} (before stop and whole-share checks)"))
     print(book.render())
 
     print()
+    hard = RiskPolicy.load()
+    limits = hard.per_trade
+    nav = Decimal(str(capital))
+    budget = nav * limits.max_risk_pct
+    refusals = reconcile_with_hard_policy(book, policy=hard)
     print(_banner("stops and targets"))
     for position in book.held:
-        # The last close, so the levels print as prices rather than as
-        # percentages the reader has to apply themselves. entry=1.0 made the
-        # arithmetic correct and the output unusable: a stop is something you
-        # place at a number, and "16.2% below entry" is not that number.
+        # A missing last close disqualifies a whole-share calculation.
         entry = prices.get(position.symbol)
+        price = Decimal(str(entry)) if entry is not None else Decimal(0)
+        if not price.is_finite() or price <= 0:
+            refusals.append(f"{position.symbol}: no valid price to check whole shares")
+            continue
         levels = plan_exit(
             position.symbol,
-            entry=float(entry) if entry else 1.0,
+            entry=float(price),
             volatility=position.volatility,
         )
-        if levels is None:
+        if levels is None or not 0 < levels.stop_pct < 1:
+            refusals.append(f"{position.symbol}: no valid stop")
             continue
-        risk_size = risk_scaled_size(capital, levels.stop_pct)
+        risk_size = risk_scaled_size(capital, levels.stop_pct, max_risk_pct=float(limits.max_risk_pct))
         _daily, gap_note = gap_exposure(levels.stop_pct, position.volatility)
-        shares = position.notional_usd / float(entry) if entry else 0.0
-
-        if entry:
-            print(
-                f"  {position.symbol:<6} last ${float(entry):9,.2f}  "
-                f"stop ${levels.stop:9,.2f} ({levels.stop_pct:5.1%})  "
-                f"target ${levels.target:9,.2f} ({levels.target_pct:+5.1%})"
-            )
-            print(
-                f"         {shares:,.2f} shares at this size; "
-                f"{levels.sigmas:.1f} sigma out; "
-                f"1% account risk supports ${risk_size:,.2f}"
-            )
-        else:
-            print(
-                f"  {position.symbol:<6} stop {levels.stop_pct:5.1%} below entry, "
-                f"target {levels.target_pct:+5.1%} (no price available)"
-            )
+        target = Decimal(str(position.notional_usd))
+        distance = Decimal(str(levels.stop_pct))
+        loss = target * distance
+        shares = int(min(target, nav * limits.max_position_pct) // price)
+        shares = min(shares, int(budget // (price * distance)))
+        if loss > budget:
+            refusals.append(f"{position.symbol}: planned stop loss ${loss:,.2f} exceeds ${budget:,.2f}")
+        if shares < 1 or shares * price < limits.min_position_notional_usd:
+            shares = 0
+            refusals.append(f"{position.symbol}: no whole-share fit within target and risk limits")
+        elif price * shares != target:
+            refusals.append(f"{position.symbol}: exact target requires fractional shares or exceeds limits")
+        print(
+            f"  {position.symbol:<6} last ${price:9,.2f}  "
+            f"stop ${levels.stop:9,.2f} ({levels.stop_pct:5.1%})  "
+            f"target ${levels.target:9,.2f} ({levels.target_pct:+5.1%})"
+        )
+        print(
+            f"         Stop budget ${budget:,.2f} supports up to ${risk_size:,.2f}. "
+            f"Whole shares under target and limits: {shares}. "
+            f"Modeled loss at stop: ${shares * price * distance:,.2f}."
+        )
         # Print the sentence `gap_exposure` returns rather than a paraphrase.
         # The paraphrase that stood here read "a one-day gap is 2.0% at one
         # sigma and passes straight through the stop", which says that a 2.0%
@@ -578,16 +606,13 @@ def _print_sized_book(ranked, volatility, prices, *, capital: float, top: int) -
         for line in textwrap.wrap(gap_note, width=96):
             print(f"         {line}")
 
-    refusals = reconcile_with_hard_policy(book)
     print()
     print(_banner("hard policy"))
     if refusals:
-        print("  config/risk_policy.yaml REFUSES this book as sized:")
+        print("  Infeasible as sized:")
         for refusal in refusals:
             print(f"    - {refusal}")
-        print("  Raising a limit is an operator edit to that file, by hand.")
-    else:
-        print("  within the hard envelope as sized")
+    print("  Research only. No approval. Existing exposure, beta, clusters and fills are unchecked.")
 
     print()
     print(
@@ -662,9 +687,19 @@ def cmd_broker(args: argparse.Namespace) -> int:
             from jarvis.providers.broker.adapter import RobinhoodBroker
 
             state = RiskState.load(STATE_PATH)
+            initial_trips = len(state.trips)
             with RobinhoodMcpClient(oauth, allow_writes=False) as client:
                 broker = RobinhoodBroker(client, account)
                 portfolio, report = Reconciler(broker, state).reconcile()
+            # Never hold the writer lock across a network call or replace a
+            # concurrent halt with the snapshot used for reconciliation.
+            new_trips = state.trips[initial_trips:]
+            with state_write_lock(STATE_PATH):
+                state = RiskState.load(STATE_PATH)
+                if new_trips:
+                    state.trips.extend(new_trips)
+                    state.updated_at = dt.datetime.now(dt.UTC)
+                    state.save(STATE_PATH)
 
             print(_banner("Broker reconciliation"))
             print(report.render())
@@ -691,7 +726,6 @@ def cmd_broker(args: argparse.Namespace) -> int:
                 f"  (limit ${limit:,.2f})"
             )
             if state.new_risk_blocked():
-                state.save(STATE_PATH)
                 print("\nNew risk is BLOCKED:")
                 for reason in state.blocking_reasons():
                     print(f"  - {reason}")

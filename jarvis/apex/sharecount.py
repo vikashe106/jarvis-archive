@@ -60,8 +60,29 @@ __all__ = [
     "ShareCountCheck",
     "Verdict",
     "audit",
+    "known_mismatch",
     "notes_for",
 ]
+
+SHARE_CLASS = Path(__file__).with_name("share_class.json")
+
+
+def known_mismatch(symbol: str, path: Path = SHARE_CLASS) -> float | None:
+    """Filed-to-listed share ratio for a VERIFIED mismatch, else None.
+
+    `audit` only runs on the surfaced shortlist, after ranking, so on its own
+    it can name a bad ratio but cannot stop that ratio from ranking the name.
+    This curated, dated list lets the scorer drop the inflated ratios before
+    ranking. None means "not known to be wrong", never "verified correct".
+    """
+    import json
+
+    try:
+        table = json.loads(path.read_text(encoding="utf-8"))["mismatches"]
+    except (OSError, ValueError, KeyError):
+        return None
+    value = table.get(symbol.upper())
+    return float(value) if isinstance(value, (int, float)) and value > 0 else None
 
 #: Ratio band inside which the two counts are treated as the same number.
 #:

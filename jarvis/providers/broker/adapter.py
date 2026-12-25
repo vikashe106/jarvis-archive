@@ -134,16 +134,30 @@ class RobinhoodBroker:
     # -- portfolio ---------------------------------------------------------
 
     def get_portfolio(self, *, with_positions: bool = True) -> PortfolioState:
-        payload = self.client.get_portfolio(self.account_number) or {}
-        data = payload.get("data") or payload
+        payload = self.client.get_portfolio(self.account_number)
+        if not isinstance(payload, dict):
+            raise BrokerAdapterError("Missing portfolio response")
+        data = payload.get("data", payload)
+        for layer in (payload, data):
+            if (not isinstance(layer, dict) or layer.get("error") or layer.get("isError")
+                    or layer.get("account_number", self.account_number) != self.account_number
+                    or layer.get("currency", "USD") != "USD"
+                    or any(layer.get(k) for k in ("next", "next_cursor", "next_page_token", "has_more"))):
+                raise BrokerAdapterError("Invalid portfolio response")
+        total = _dec(data.get("total_value"))
+        if total is None or not total.is_finite():
+            raise BrokerAdapterError("Invalid portfolio total")
 
+        pending = _dec(data.get("pending_deposits", ZERO))
+        if pending is None or not pending.is_finite():
+            raise BrokerAdapterError("Invalid pending deposit amount")
         buying_power_block = data.get("buying_power") or {}
         positions = self.get_positions() if with_positions else ()
 
         return PortfolioState(
             provenance=self._provenance(DataType.PORTFOLIO),
             account_number=self.account_number,
-            total_value=_dec(data.get("total_value"), ZERO),
+            total_value=total,
             equity_value=_dec(data.get("equity_value"), ZERO),
             cash=_dec(data.get("cash"), ZERO),
             buying_power=_dec(buying_power_block.get("buying_power"), ZERO),
@@ -152,7 +166,7 @@ class RobinhoodBroker:
             ),
             crypto_value=_dec(data.get("crypto_value"), ZERO),
             options_value=_dec(data.get("options_value"), ZERO),
-            pending_deposits=_dec(data.get("pending_deposits"), ZERO),
+            pending_deposits=pending,
             currency=data.get("currency", "USD"),
             positions=positions,
             # Set only by reconcile(); a raw read is not a reconciled read.

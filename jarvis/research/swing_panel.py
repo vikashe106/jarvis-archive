@@ -86,6 +86,8 @@ def build_labels(
     frame: pd.DataFrame,
     data_end: dt.date,
     config: PanelConfig | None = None,
+    *,
+    sessions: list[dt.date] | None = None,
 ) -> pd.DataFrame:
     """Forward returns for one symbol, aligned to the signal date.
 
@@ -97,8 +99,16 @@ def build_labels(
     ascending. `data_end` is the last date covered by the dataset as a whole --
     not by this symbol -- and is what separates a delisting from a truncation.
 
-    `exit_kind_{h}d` records how each label was formed: `normal`, `delisted`, or
-    `unknown`. Nothing downstream should train on a label without checking it.
+    `exit_kind_{h}d` records how each label was formed: `normal`, `delisted`,
+    `unknown`, or `gap`. Nothing downstream should train on a label without
+    checking it.
+
+    Shifts are by row, so a row is a session only if the symbol has no hole.
+    Pass the exchange calendar as `sessions` and any label whose entry or exit
+    crosses a missing session becomes `gap` with no return: without it a
+    "20-session" label can span months, and a reused ticker is spliced onto the
+    old security (BNKU, 2024-07-24 to 2025-02-20, produced -30% to -59%
+    "normal" labels). Panels built before this keyword existed lack the check.
     """
     cfg = config or PanelConfig()
     if frame is None or frame.empty:
@@ -148,6 +158,17 @@ def build_labels(
             out["entry_price"].notna()
         )
         out[f"exit_kind_{horizon}d"] = kind
+
+    if sessions is not None:
+        from jarvis.research.bar_integrity import affected_label_rows, session_gaps
+
+        gaps = session_gaps(data["date"].tolist(), sessions)
+        if gaps:
+            dates = data["date"].tolist()
+            for horizon in cfg.horizons:
+                bad = out["date"].isin(set(affected_label_rows(dates, gaps, horizon)))
+                out.loc[bad, f"fwd_ret_{horizon}d"] = np.nan
+                out.loc[bad, f"exit_kind_{horizon}d"] = "gap"
 
     return out[["date", *label_columns(cfg)]]
 

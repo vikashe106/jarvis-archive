@@ -158,6 +158,8 @@ def _leg(order: dict[str, Any]) -> dict[str, Any]:
         "filled_quantity": order.get("filled_qty"),
         "limit_price": order.get("limit_price"),
         "filled_avg_price": order.get("filled_avg_price"),
+        "filled_at": order.get("filled_at"),
+        "updated_at": order.get("updated_at"),
         "status": str(order.get("status") or "").upper(),
         "place_time": _millis(order.get("submitted_at") or order.get("created_at")),
     }
@@ -493,17 +495,22 @@ def alpaca_quotes(symbols: list[str], settings: Any | None = None, *,
                 continue
             if not isinstance(body, dict):
                 continue
+            received = utc_now()
             for symbol, snap in body.items():
-                if not isinstance(snap, dict):
+                if symbol.upper() not in batch or not isinstance(snap, dict):
                     continue
                 quote = snap.get("latestQuote") or {}
                 trade = snap.get("latestTrade") or {}
                 prev = snap.get("prevDailyBar") or {}
-                at = _parse_time(quote.get("t")) or _parse_time(trade.get("t"))
+                if not all(isinstance(part, dict) for part in (quote, trade, prev)):
+                    continue
+                # A recent print cannot date an undated bid/ask pair.
+                at = _parse_time(quote.get("t"))
                 if at is None:
                     continue  # no timestamp, no way to judge freshness
                 bid, ask = _dec(quote.get("bp")), _dec(quote.get("ap"))
-                last = _dec(trade.get("p"))
+                traded = _parse_time(trade.get("t"))
+                last = _dec(trade.get("p")) if traded else None
                 symbol = str(symbol).upper()
                 quotes[symbol] = Quote(
                     provenance=Provenance(
@@ -511,7 +518,7 @@ def alpaca_quotes(symbols: list[str], settings: Any | None = None, *,
                         data_type=DataType.QUOTE,
                         symbol=symbol,
                         event_time=at,
-                        retrieval_time=utc_now(),
+                        retrieval_time=received,
                         market_session=current_session(at),
                     ),
                     symbol=symbol,
@@ -519,7 +526,8 @@ def alpaca_quotes(symbols: list[str], settings: Any | None = None, *,
                     bid=bid if bid and bid > 0 else None,
                     ask=ask if ask and ask > 0 else None,
                     last_trade_price=last if last and last > 0 else None,
-                    last_trade_time=_parse_time(trade.get("t")) or at,
+                    last_trade_time=traded,
+                    has_traded=bool(last and last > 0),
                     previous_close=_dec(prev.get("c")),
                 )
     return quotes

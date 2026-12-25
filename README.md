@@ -18,9 +18,13 @@ A personal quantitative research, market-intelligence, portfolio- and
 risk-management, and (eventually) autonomous trading platform, operated like a
 very small quantitative fund.
 
-**Status: Phase 0/1 complete. Shadow-only. No execution engine exists. No real
-orders have been placed. Autonomous trading is disabled and cannot be enabled by
-the software.**
+**Status (re-checked 2026-12-14 with `jarvis status`): research-first. The three
+live authorizations ARE set in `.env` (autonomous trading enabled, live mode, a
+$2,000 capital limit, account ••••0002), but no
+strategy in `strategy_registry.yaml` is `APPROVED_LIVE`, so no strategy may send a
+real order, and a drawdown circuit breaker is active. An execution engine exists
+(`jarvis/execution/engine.py`), gated by every pipeline stage. Current state: `PROJECT_STATE.md`;
+every part and its status: `jarvis_map.yaml`; how it fits together: `docs/SYSTEM_MAP.md`.**
 
 ---
 
@@ -88,6 +92,7 @@ Python strategy logic through deterministic risk controls.
 | File | Purpose |
 |---|---|
 | `CLAUDE.md` | The durable contract — read first every session |
+| `docs/SYSTEM_MAP.md` | The one-page picture of both stacks; wins over this README when they disagree |
 | `ARCHITECTURE.md` | Layers, data flow, module responsibilities |
 | `RUNBOOK.md` | Operator procedures: credentials, kill switch, incidents |
 | `PROJECT_STATE.md` | Where the build actually is |
@@ -103,18 +108,14 @@ Python strategy logic through deterministic risk controls.
 
 ## Build phases
 
-- **0 Discovery / bootstrap** — complete
-- **1 Core domain** — complete
-- **2 Robinhood read-only** — next (blocked on decision D-007)
-- **3 Data providers** — partially built (clients + health; caching to come)
-- **4 Event engine** — dedup and verification models built; ingestion to come
-- **5 Research lab** · **6 Regime engine** · **7 Strategy research**
-- **8 Shadow engine** · **9 Dashboard** · **10 Autonomous execution**
-- **11 24/7 operations**
+The phase list that stood here (written 2026-09-01) was out of date by months and has been
+removed rather than left to mislead. For what exists and what state each part is in, see
+`jarvis_map.yaml` (27 wings) and `PROJECT_STATE.md`.
 
 ---
 
 ## Cost
 
-Tiingo Power subscription only. Every other provider in the stack — FRED,
-Finnhub, Marketaux, SEC EDGAR, GDELT, Robinhood MCP — is free at the tier in use.
+EODHD is the one paid data provider (operator decision, 2026-12-10). Tiingo's paid Power
+plan was cancelled; its free tier is still used as extra data. Every other provider is free
+at the tier in use. See `CLAUDE.md`, "Data stack".

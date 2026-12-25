@@ -96,3 +96,32 @@ def test_build_flags_overlap_unmapped_and_bad_fields(tmp_path):
     assert wing_a["_files"] == ["mac/one.py"]      # test files are never mapped
     assert wing_a["_tests"] == 1
     assert wing_a["_stale"] is True                 # active, untouched > 30 days
+
+
+FEEDS_MAP = """
+stages: [{id: data, name: Data}]
+wings:
+  - {id: a, name: A, stage: data, status: active, verdict: tool, summary: s,
+     files: ["mac/*.py"], feeds: [b, ghost, a]}
+  - {id: b, name: B, stage: data, status: active, verdict: tool, summary: s,
+     files: ["jarvis/*.py"], feeds: c}
+"""
+
+
+def test_feeds_must_name_real_wings(tmp_path):
+    """The Map page's arrows come from `feeds`; a typo must fail the check."""
+    repo = _repo(tmp_path, {"mac/one.py": "x = 1\n", "jarvis/two.py": "x = 2\n"}, FEEDS_MAP)
+    _, report = bjm.build(repo, repo / "jarvis_map.yaml", today=dt.date(2026, 3, 1))
+    errors = "\n".join(report.errors)
+    assert "a: feeds unknown wing 'ghost'" in errors
+    assert "a: feeds itself" in errors
+    assert "b: 'feeds' must be a list of wing ids" in errors
+    assert "feeds unknown wing 'b'" not in errors
+
+
+def test_real_map_flow_is_connected():
+    """Every wing on the main line hands its output on, except the last stage."""
+    data, _ = bjm.build()
+    main = [w for w in data["wings"] if w["stage"] not in ("research", "platform", "review")
+            and w["status"] in ("active", "gated")]
+    assert main and all(w.get("feeds") for w in main)

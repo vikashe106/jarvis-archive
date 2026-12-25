@@ -36,7 +36,7 @@ from jarvis.apex.scan import (
     scoring_fingerprint,
 )
 from jarvis.config import get_settings
-from jarvis.core.clock import to_et, utc_now
+from jarvis.core.clock import is_regular_hours, to_et, utc_now
 from jarvis.execution.engine import DecisionEngine
 from jarvis.execution.exit_plans import ExitPlanStore
 from jarvis.execution.exit_proposals import proposal_from_decision
@@ -47,23 +47,28 @@ from jarvis.providers.broker.adapter import RobinhoodBroker
 from jarvis.providers.broker.earnings import parse_earnings_calendar
 from jarvis.providers.broker.mcp_client import RobinhoodMcpClient
 from jarvis.providers.broker.oauth import RobinhoodOAuthClient
-from jarvis.risk.breakers import DEFAULT_STATE_PATH, RiskState
-from jarvis.risk.loss_limits import EquityMarks, LossLimitMonitor, LossStatus
+from jarvis.risk.breakers import DEFAULT_STATE_PATH, RiskState, state_write_lock
+from jarvis.risk.loss_limits import (
+    EquityMarks,
+    LossDataError,
+    LossLimitMonitor,
+    LossStatus,
+)
 from jarvis.risk.manager import RiskManager
 from jarvis.risk.policy import RiskPolicy
 from jarvis.scheduler.cadence import AfterClose, BeforeClose, Every
-from jarvis.scheduler.loop import ScheduledJob, Scheduler
+from jarvis.scheduler.loop import MonitorReport, ScheduledJob, Scheduler
 from jarvis.storage.event_archive import EventArchive
 
 ZERO = Decimal("0")
 
 REPO = Path(__file__).resolve().parent.parent
 ARCHIVE = REPO / "data/events/event_archive"
-STATE = REPO / "data/live/scheduler_state.json"
-APEX_STATE = REPO / "data/live/apex_scan_state.json"
-EXIT_PLANS = REPO / "data/live/exit_plans.jsonl"
+STATE = DEFAULT_STATE_PATH.with_name("scheduler_state.json")
+APEX_STATE = DEFAULT_STATE_PATH.with_name("apex_scan_state.json")
+EXIT_PLANS = DEFAULT_STATE_PATH.with_name("exit_plans.jsonl")
 JOURNAL_DIR = REPO / "data/shadow"
-EQUITY_MARKS = REPO / "data/live/equity_marks.json"
+EQUITY_MARKS = DEFAULT_STATE_PATH.with_name("equity_marks.json")
 
 
 def _agentic_account(client: RobinhoodMcpClient) -> str:
@@ -71,10 +76,15 @@ def _agentic_account(client: RobinhoodMcpClient) -> str:
 
 
 def _coverage(client, now):
+    return _coverage_report(client, now).detail
+
+
+def _coverage_report(client, now) -> MonitorReport:
+    clear = True
     try:
         rows = response_rows(client.get_accounts(), "accounts")
     except Exception:
-        return "overnight gaps uncovered; ****0001 UNKNOWN accounts; ****0002 UNKNOWN accounts"
+        return MonitorReport("overnight gaps uncovered; ****0001 UNKNOWN accounts; ****0002 UNKNOWN accounts", False)
     reports = []
     for suffix, agentic in (("0001", False), ("0002", True)):
         try:
@@ -94,20 +104,29 @@ def _coverage(client, now):
                 active = response_rows(client.get_equity_orders(number), "orders", number)
             except Exception:
                 active = None
-            lines = [describe(symbol, qty, active, number, now) for symbol, qty in quantities.items()]
+            lines = []
+            for symbol, qty in quantities.items():
+                status = describe(symbol, qty, active, number, now)
+                if status != f"{symbol} regular-session stop confirmed":
+                    clear = False
+                lines.append(status)
             reports.append(f"****{suffix} " + (", ".join(lines) or "no positions"))
         except Exception as exc:
+            clear = False
             reports.append(f"****{suffix} UNKNOWN {type(exc).__name__}")
-    return "overnight gaps uncovered; " + "; ".join(reports)
+    return MonitorReport("overnight gaps uncovered; " + "; ".join(reports), clear)
 
 
 def make_reconcile_job() -> ScheduledJob:
     """Compare the book against the broker and flag unprotected positions."""
 
-    def run() -> str:
+    def run() -> MonitorReport:
         oauth = RobinhoodOAuthClient()
         with RobinhoodMcpClient(oauth, allow_writes=False) as client:
-            return _coverage(client, utc_now())
+            coverage = _coverage_report(client, utc_now())
+            if "UNKNOWN" in coverage.detail:
+                raise RuntimeError("Unable to verify account or stop coverage")
+            return coverage
 
     return ScheduledJob(
         "reconcile", 300.0, run, market_hours_only=True, cadence=Every(300.0)
@@ -195,45 +214,52 @@ def make_loss_limit_job() -> ScheduledJob:
     that tripped it.
     """
 
-    def run() -> str:
+    def run() -> MonitorReport:
         oauth = RobinhoodOAuthClient()
         with RobinhoodMcpClient(oauth, allow_writes=False) as client:
             number = _agentic_account(client)
             if number is None:
-                return "no agentic account"
+                raise RuntimeError("Cannot identify monitored account")
             portfolio = RobinhoodBroker(client, number).get_portfolio(
                 with_positions=False
             )
 
-        now = utc_now()
-        marks = EquityMarks.load(EQUITY_MARKS).observe(portfolio.total_value, now)
-        marks.save()
-
+        now = portfolio.provenance.retrieval_time
+        if not is_regular_hours(now) or portfolio.pending_deposits != ZERO:
+            return MonitorReport("Loss UNKNOWN. Outside session or pending deposits.", clear=False)
         monitor = LossLimitMonitor(limits=RiskPolicy.load().loss_limits)
-        assessment = monitor.assess(
-            equity_now=portfolio.total_value,
-            equity_session_start=marks.session_start,
-            equity_week_start=marks.week_start,
-            equity_peak=marks.peak,
-        )
-
-        if assessment.status is LossStatus.BREACHED:
-            state = RiskState.load_default()
-            added = LossLimitMonitor.apply(assessment, state, now=now)
-            if added:
-                state.save(DEFAULT_STATE_PATH)
-            return (
+        # Serialize the observation too. A delayed poll must never replace a newer peak.
+        with state_write_lock(DEFAULT_STATE_PATH):
+            try:
+                marks = EquityMarks.load_live(EQUITY_MARKS, now)
+                if now <= marks.observed_at:
+                    raise LossDataError("Duplicate or out-of-order loss sample.")
+                marks.observe(portfolio.total_value, now)
+            except LossDataError as exc:
+                return MonitorReport(f"Loss UNKNOWN. {exc}", clear=False)
+            assessment = marks.assess(monitor)
+            if assessment.status is LossStatus.UNKNOWN:
+                return MonitorReport("Loss UNKNOWN. Incomplete assessment.", clear=False)
+            if assessment.is_breached:
+                state = RiskState.load_default()
+                added = LossLimitMonitor.apply(assessment, state, now=now)
+                if added:
+                    state.save(DEFAULT_STATE_PATH)
+            if not marks.save():
+                raise RuntimeError("Loss observation could not be persisted")
+        if assessment.is_breached:
+            return MonitorReport(
                 f"BREACH: {'; '.join(assessment.reasons)}"
-                f" ({added} breaker(s) newly tripped)"
+                f" ({added} breaker(s) newly tripped)", clear=False,
             )
 
         def pct(value) -> str:
             return f"{float(value) * 100:+.2f}%" if value is not None else "?"
 
-        return (
+        return MonitorReport(
             f"{assessment.status.value.lower()}: day {pct(assessment.daily_pct)}, "
             f"week {pct(assessment.weekly_pct)}, "
-            f"drawdown {pct(assessment.drawdown_pct)}"
+            f"drawdown {pct(assessment.drawdown_pct)}", clear=True,
         )
 
     return ScheduledJob(
@@ -255,12 +281,12 @@ def make_monitor_job() -> ScheduledJob:
     book.
     """
 
-    def run() -> str:
+    def run() -> MonitorReport:
         oauth = RobinhoodOAuthClient()
         with RobinhoodMcpClient(oauth, allow_writes=False) as client:
             number = _agentic_account(client)
             if number is None:
-                return "no agentic account"
+                raise RuntimeError("Cannot identify monitored account")
             broker = RobinhoodBroker(client, number)
             portfolio = broker.get_portfolio()
             symbols = [p.symbol for p in portfolio.positions]
@@ -320,7 +346,7 @@ def make_monitor_job() -> ScheduledJob:
                 f"{d.symbol} ({d.reason.value if d.reason else '?'})" for d in exits
             )
             note += f"; {journalled} journalled"
-        return note
+        return MonitorReport(note, clear=not (exits or escalations))
 
     return ScheduledJob(
         "position_monitor", 300.0, run, market_hours_only=True, cadence=Every(300.0)
@@ -725,24 +751,24 @@ def make_apex_scan_job() -> ScheduledJob:
             # stopped answering. Freshness is appended so the two cannot be
             # confused -- this is the ONE path where nothing else would notice,
             # because a skipped scan sends no digest at all.
-            stale = ""
             try:
-                from jarvis.apex.freshness import measure
+                from jarvis.apex.freshness import SESSIONS_FRESH, measure
+                from jarvis.research.freshness import last_complete_session
 
-                report = measure([c.symbol for c in previous.conviction][:25] or ["SPY"])
-                if report.verdict != "FRESH":
-                    stale = (
-                        f" | PRICES {report.verdict}: median "
-                        f"{report.median_sessions} sessions behind"
-                    )
-            except Exception as exc:
-                stale = f" | freshness unknown: {type(exc).__name__}"
-            return (
-                f"inputs unchanged ({current_inputs}); ranking cannot have "
-                f"moved, skipped | {len(held_symbols)} held{stale}"
-            )
+                day = last_complete_session(utc_now())
+                report = measure(previous.top_symbols() or ["SPY"], as_of=day,
+                                 prices_dir=STATE.parent.parent / "historical")
+                fresh = all(e.latest is not None and e.latest <= day
+                            and e.sessions_behind is not None and e.sessions_behind <= SESSIONS_FRESH
+                            for e in report.entries)
+            except (ValueError, TypeError, OSError):
+                fresh = False
+            if fresh:
+                return f"inputs unchanged ({current_inputs}), skipped | {len(held_symbols)} held"
 
         rows, universe_size = scan_inputs()
+        if not rows:
+            raise RuntimeError("No eligible APEX rows with current prices. Prior state retained.")
         scores = [score_row(symbol, row) for symbol, row in rows]
         ranked, _unscored = rank(scores)
 
@@ -988,7 +1014,7 @@ def make_freshness_job() -> ScheduledJob:
     from jarvis.research.universe import liquid_names
 
     def run() -> str:
-        data = REPO / "data"
+        data = STATE.parent.parent
         now = utc_now()
         try:
             jobs = json.loads(STATE.read_text(encoding="utf-8")).get("jobs", {})
@@ -1220,10 +1246,18 @@ def main() -> int:
     # with amnesia. Without it every invocation sees every job as never-run:
     # the after-close bar refresh would fire every five minutes all night and
     # the event collector would spend several times its API budget.
-    scheduler.load_state(STATE)
+    try:
+        restored = scheduler.load_state(STATE)
+    except (TypeError, ValueError, OverflowError):
+        restored = False
+    if not restored:
+        print("Scheduler state missing or invalid. Preserve it and verify disabled jobs before recovery.")
+        return 2
     print(f"scheduler starting {utc_now():%Y-%m-%d %H:%M:%S} UTC")
     print(f"jobs: {', '.join(j.name for j in scheduler.jobs)}")
     print("this process cannot place orders: no ExecutionEngine, writes blocked\n")
+
+    write_failed = False
 
     def checkpoint(result: Any) -> None:
         """Persist after every job, not once at the end of the process.
@@ -1232,13 +1266,16 @@ def main() -> int:
         see Scheduler.tick. Saving here costs one small JSON write per job and
         means a kill loses at most the job it interrupted.
         """
+        nonlocal write_failed
         mark = {"OK": "ok  ", "FAILED": "FAIL", "SKIPPED_MARKET_CLOSED": "skip"}
         print(
             f"  [{mark.get(str(result.status), '?')}] {result.name:<18} "
             f"{result.duration_seconds:5.2f}s  {result.detail[:110]}",
             flush=True,
         )
-        scheduler.save_state(STATE)
+        if not scheduler.save_state(STATE):
+            write_failed = True
+            print("Scheduler checkpoint failed. Monitor state may be stale.", flush=True)
 
     passes = 1 if args.once else max(args.cycles, 1)
     for i in range(passes):
@@ -1247,12 +1284,20 @@ def main() -> int:
         if i + 1 < passes:
             time.sleep(args.sleep)
 
-    scheduler.save_state(STATE)
+    persisted = scheduler.save_state(STATE)
     print()
     print(scheduler.health().render())
     print()
     print(f"state: {STATE}")
-    return 0
+    if write_failed or not persisted:
+        print("Could not reliably persist scheduler state.")
+        return 2
+    from jarvis.readiness import account_monitor_warnings
+
+    problems = account_monitor_warnings(STATE.parent.parent, utc_now())
+    for problem in problems:
+        print(problem)
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

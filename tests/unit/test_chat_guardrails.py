@@ -11,6 +11,8 @@ import importlib.util
 import re
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -27,7 +29,8 @@ def test_every_robinhood_money_moving_tool_is_blocked() -> None:
     required = {prefix + n for n in (
         "place_equity_order", "place_option_order", "place_crypto_order",
         "cancel_equity_order", "cancel_option_order", "cancel_crypto_order",
-        "exercise_option", "cancel_option_exercise")}
+        "exercise_option", "cancel_option_exercise",
+        "place_advanced_order", "cancel_advanced_order")}
     assert required <= blocked
 
 
@@ -49,12 +52,53 @@ def test_prompt_treats_fetched_content_as_data() -> None:
     assert "NEVER place, modify or cancel an order in a real-money account" in prompt
 
 
-def test_controls_that_send_paper_orders_run_the_released_code() -> None:
+def test_controls_cannot_restart_retired_paper_execution(tmp_path) -> None:
     wf = _wf()
-    execute = wf._paper_cmd("--execute", "--intraday")
+    jobs = wf.Jobs(tmp_path)
+    for action in ("paper_cycle", "paper_rebalance", "resume_paper", "resume_paper_ai"):
+        assert action not in wf.ACTIONS
+        with pytest.raises(ValueError, match="unknown action"):
+            jobs.start(action)
+    for spec in wf.ACTIONS.values():
+        if "task" in spec:
+            assert spec["task"][0] == "Disable"
+        else:
+            assert "--execute" not in spec["cmd"]()
+    for pin in (tmp_path, tmp_path / "missing"):
+        wf.LIVE = pin
+        with pytest.raises(ValueError, match="preview-only"):
+            wf._paper_cmd("--execute", "--intraday")
     preview = wf._paper_cmd("--force")
-    if wf.LIVE.exists():
-        assert str(wf.LIVE) in execute[1]
     assert str(wf.WORKTREE) in preview[1]
     src = (REPO / "scripts/web_features.py").read_text(encoding="utf-8")
     assert re.search(r'"PYTHONPATH": str\(code_root\)', src), "imports must follow the script's tree"
+
+
+def test_controls_can_pause_the_live_catalyst_task_but_never_resume() -> None:
+    wf = _wf()
+    assert wf.ACTIONS["pause_catalyst"]["task"] == ("Disable", "JARVIS paper catalyst")
+    assert not any(k.startswith("resume") for k in wf.ACTIONS)
+
+
+def test_controls_task_table_is_clean(monkeypatch) -> None:
+    import json
+    import subprocess
+
+    wf = _wf()
+    rows = [
+        {"name": "JARVIS paper live", "state": "Disabled", "last": "2026-12-13T02:32:32",
+         "next": "2026-12-15T18:52:52", "result": 267014},
+        {"name": "JARVIS monitor", "state": "Ready", "last": "", "next": "2026-12-15T18:53:53", "result": 0},
+    ]
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(rows), ""))
+    wf._tasks_cache.update(at=0.0, tasks=[])
+    tasks = {t["name"]: t for t in wf.controls_view()["tasks"]}
+    assert tasks["JARVIS paper live"]["next"] == "", "a disabled task has no next run"
+    assert tasks["JARVIS paper live"]["result_text"] == "Stopped (terminated)"
+    assert tasks["JARVIS monitor"]["result_text"] == "OK"
+    wf._tasks_cache.update(at=0.0, tasks=[])
+
+
+def test_pause_task_command_fails_loudly() -> None:
+    src = (REPO / "scripts/web_features.py").read_text(encoding="utf-8")
+    assert "-ErrorAction Stop" in src, "a failed pause must exit non-zero, not print under exit 0"

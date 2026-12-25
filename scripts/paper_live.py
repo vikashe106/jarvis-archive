@@ -4,7 +4,7 @@
 
 The static dashboard.html is a snapshot, so reloading it can only ever show the
 last snapshot. This serves the same book live: account, positions marked at
-live Webull quotes, P&L in dollars and in R, open orders, the scorecard, and an
+live Webull quotes, P&L in dollars and in R, open orders, timing coverage, and an
 equity curve that grows while the page is open.
 
 **Read-only by construction.** It calls `portfolio()`, `open_order_legs()` and
@@ -59,7 +59,7 @@ class LiveBook:
         if args.env_file:
             load_dotenv(args.env_file, override=False)
         from jarvis.config import Settings
-        from jarvis.providers.broker.webull_paper import WebullPaperBroker
+        from jarvis.providers.broker.alpaca_paper import SLEEVE_KEYS, AlpacaPaperBroker
 
         self.args = args
         self.settings = Settings()
@@ -68,19 +68,25 @@ class LiveBook:
 
         self.web = _wf
         self.snapshot = _load("paper_snapshot")
-        self.broker = WebullPaperBroker.from_settings(self.settings)  # fails closed
-        self.root = args.data_root / "paper"
-        # Comparison sleeves (own sandbox account + state folder each), keyed by
-        # name. A sleeve whose account cannot be verified is simply not offered.
-        self.sleeves = {"apex": (self.broker, self.root)}
-        for name, (sub, account_class) in self.snapshot.SLEEVES.items():
-            if name == "apex":
-                continue
+        # The paper book is the two Alpaca paper accounts of the catalyst timing
+        # experiment (H-e993e7f5df): "alert" and "control", each its own account
+        # and its own state folder under data/paper/catalyst, exactly where
+        # scripts/run_paper_catalyst.py keeps them. Webull is retired; its
+        # history stays on disk. Each account is verified as paper (fails
+        # closed); one that cannot be verified is simply not offered.
+        self.root = args.data_root / "paper" / "catalyst"
+        self.sleeves: dict[str, tuple] = {}
+        self.sleeve_errors: dict[str, str] = {}
+        for name in SLEEVE_KEYS:
             try:
-                st = self.settings.model_copy(update={"webull_paper_account_class": account_class})
-                self.sleeves[name] = (WebullPaperBroker.from_settings(st), self.root / sub)
+                self.sleeves[name] = (AlpacaPaperBroker.from_settings(self.settings, name),
+                                      self.root / name)
             except Exception as exc:
-                print(f"sleeve {name} unavailable: {type(exc).__name__}: {exc}", flush=True)
+                self.sleeve_errors[name] = f"{type(exc).__name__}: {exc}"
+                print(f"paper sleeve {name} unavailable: {self.sleeve_errors[name]}", flush=True)
+        self.default_sleeve = next(iter(self.sleeves), "alert")
+        self.broker = self.sleeves[self.default_sleeve][0] if self.sleeves else None
+        self._recorded: dict[str, float] = {}
         self._sleeve_state: dict[str, tuple[float, dict]] = {}
         self._lock = threading.Lock()
         self._state: dict | None = None
@@ -91,6 +97,9 @@ class LiveBook:
         self._rh: list | None = None
         self._rh_at = 0.0
         self._rh_err = ""
+        self._q_lock = threading.Lock()
+        self._q: dict = {}
+        self._q_at: dict[str, float] = {}
         self._fid: list | None = None
         self._fid_key: tuple | None = None
         self.fidelity_dirs = [Path.home() / "Downloads", args.data_root / "real"]
@@ -98,10 +107,43 @@ class LiveBook:
 
         self.free_stack = _free_stack(self.settings, args.data_root / "cache/free_stack")
 
+    # -- live quotes (Robinhood, read-only) ---------------------------------
+    # Webull is retired (its market-data key now answers IP_NOT_ALLOWED), so the
+    # web app prices everything from Robinhood's quote tool. The client is built
+    # with allow_writes=False: a write tool raises before it reaches the network.
+
+    QUOTE_TTL = 4.0  # seconds a cached quote is reused across views and the tape
+
+    def quotes(self, symbols) -> dict:
+        from jarvis.providers.broker.adapter import RobinhoodBroker
+        from jarvis.providers.broker.mcp_client import RobinhoodMcpClient
+        from jarvis.providers.broker.oauth import RobinhoodOAuthClient
+
+        syms = sorted({str(s).upper() for s in symbols if s})
+        now = time.monotonic()
+        with self._q_lock:
+            need = [s for s in syms if now - self._q_at.get(s, -1e9) >= self.QUOTE_TTL]
+            if need:
+                try:
+                    with RobinhoodMcpClient(RobinhoodOAuthClient(), allow_writes=False) as client:
+                        # Quotes are not account-specific; the adapter only needs a label.
+                        rb = RobinhoodBroker(client, "quotes-only")
+                        for i in range(0, len(need), 50):
+                            self._q.update(rb.get_quotes(need[i:i + 50]))
+                    for s in need:
+                        self._q_at[s] = now
+                except Exception as exc:  # serve what is cached; never guess a price
+                    print(f"robinhood quotes failed: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+            return {s: self._q[s] for s in syms if s in self._q}
+
     # -- real money (read-only) --------------------------------------------
 
-    ROBINHOOD_EVERY = 60   # seconds between Robinhood reads; balances move slowly
-    REAL_QUOTES_EVERY = 10
+    ROBINHOOD_EVERY = 30   # seconds between Robinhood account reads (positions, cash)
+    REAL_QUOTES_EVERY = 5  # seconds between price updates of those positions
+
+    def cached_real_state(self) -> dict:
+        """Return the last snapshot without starting an account refresh."""
+        return dict(self._real or {})
 
     def real_state(self) -> dict:
         with self._real_lock:
@@ -155,7 +197,7 @@ class LiveBook:
         symbols = sorted({h.symbol for a in accounts for h in a.holdings})
         quotes = {}
         if symbols:
-            quotes = self.runner.webull_quotes(symbols, self.settings, self.args.market_token_dir)
+            quotes = self.quotes(symbols)
         out, total, unreal, day = [], 0.0, 0.0, 0.0
         for a in accounts:
             rows, value = [], a.cash
@@ -209,11 +251,39 @@ class LiveBook:
                 self._at = time.monotonic()
             return self._state
 
-    def _read(self, sleeve: str = "apex") -> dict:
+    RECORD_SECONDS = 300  # one recorded equity point per sleeve every 5 minutes
+
+    def _record(self, sleeve: str, root: Path, row: dict) -> None:
+        """Append one equity point to the sleeve's history.jsonl (the file the
+        chart and the head-to-head read). The catalyst runner
+        records trades, not equity, so the server keeps this curve. Writing it
+        never touches the broker and never fails the read."""
+        now = time.time()
+        if sleeve not in self._recorded:
+            last = (self.snapshot.load_history(root) or [{}])[-1].get("ts")
+            try:
+                self._recorded[sleeve] = dt.datetime.fromisoformat(last).timestamp() if last else 0.0
+            except ValueError:
+                self._recorded[sleeve] = 0.0
+        if now - self._recorded[sleeve] < self.RECORD_SECONDS:
+            return
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            with (root / self.snapshot.HISTORY).open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, default=str) + "\n")
+            self._recorded[sleeve] = now
+        except OSError as exc:
+            print(f"paper history for {sleeve} not recorded: {exc}", flush=True)
+
+    def _read(self, sleeve: str | None = None) -> dict:
+        sleeve = sleeve or self.default_sleeve
+        if sleeve not in self.sleeves:
+            why = "; ".join(f"{k}: {v}" for k, v in self.sleeve_errors.items())
+            raise RuntimeError(f"Alpaca paper account {sleeve!r} unavailable ({why or 'not configured'})")
         broker, root = self.sleeves[sleeve]
         pf = broker.portfolio()
         symbols = sorted({p.symbol for p in pf.positions} | {"SPY"})
-        quotes = self.runner.webull_quotes(symbols, self.settings, self.args.market_token_dir)
+        quotes = self.quotes(symbols)
         stops = self.runner._load_state(root).get("stops", {})
         positions, invested, unreal = [], 0.0, 0.0
         for p in pf.positions:
@@ -239,12 +309,20 @@ class LiveBook:
             })
             invested += qty * price
             unreal += pnl or 0.0
-        history = self.snapshot.load_history(root)
-        card, closed = self.snapshot.build_scorecard(root, history)
         spy = quotes.get("SPY")
-        start = history[0] if history else None
         cash = float(pf.cash)
-        live_value = cash + invested
+        # Use the same account value as history. The displayed holdings can lack quotes.
+        live_value = float(pf.total_value)
+        self._record(sleeve, root, {
+            "ts": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+            "value": float(pf.total_value), "cash": cash, "invested": invested,
+            "spy": float(spy.effective_price) if spy and spy.effective_price else None,
+            "positions": [{k: p[k] for k in ("symbol", "qty", "cost", "price", "value", "pnl", "stop")}
+                          for p in positions],
+            "account": f"Alpaca paper {sleeve}",
+        })
+        history = self.snapshot.load_history(root)
+        start = history[0] if history else None
         return {
             "ts": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
             "value": live_value,
@@ -263,30 +341,22 @@ class LiveBook:
             ],
             "history": [{"ts": h["ts"], "value": h["value"], "spy": h.get("spy")}
                         for h in history[-3000:]],
-            "scorecard": {
-                "n": card.n, "win_rate": card.win_rate, "win_ci": card.win_rate_ci,
-                "mean_r": card.mean_r, "mean_r_ci": card.mean_r_ci,
-                "mean_excess": card.mean_excess, "beat_spy": card.beat_spy,
-                "barriers": card.barriers, "verdict": card.verdict,
-            },
-            "closed": [
-                {"symbol": t.symbol, "closed": f"{t.closed:%Y-%m-%d}", "barrier": t.barrier,
-                 "r": t.r_multiple, "excess": t.excess_vs_spy}
-                for t in sorted(closed, key=lambda t: t.closed, reverse=True)[:20]
-            ],
             "last_rebalance": self.runner._load_state(root).get("last_rebalance"),
             "sleeve": sleeve, "sleeves": list(self.sleeves),
             "feasibility": self._feasibility(positions, live_value),
-            "account": f"Webull sandbox {broker.account_class}" if broker.sandbox
-            else "Webull paper",
+            "account": f"Alpaca paper · {sleeve} sleeve",
+            "unavailable": self.sleeve_errors,
         }
 
     @staticmethod
     def _feasibility(positions: list[dict], paper_nav: float) -> dict | None:
-        from jarvis.apex.feasibility import real_nav, scale
+        from jarvis.apex.feasibility import nav_observation, scale
 
-        nav = real_nav()
-        return scale(positions, paper_nav, nav) if nav else None
+        recorded = nav_observation()
+        if recorded is None:
+            return None
+        nav, stamp = recorded
+        return {**scale(positions, paper_nav, nav), "as_of": stamp}
 
     def sleeve_state(self, sleeve: str) -> dict:
         """State for a comparison sleeve (APEX itself goes through state())."""
@@ -300,29 +370,44 @@ class LiveBook:
         return value
 
     def compare(self) -> dict:
-        """Every sleeve and SPY on one scale: 100 at the moment the youngest
-        sleeve started, so each line covers the same window."""
-        hist = {name: self.snapshot.load_history(root) for name, (_, root) in self.sleeves.items()}
-        hist = {k: v for k, v in hist.items() if v}
-        if not hist:
-            return {"since": None, "series": {}, "returns": {}}
-        since = max(dt.datetime.fromisoformat(v[0]["ts"]) for v in hist.values())
+        """Compare account snapshots only within common five-minute intervals."""
+        import math
+
+        empty = {"since": None, "series": {}, "returns": {}}
+        if not {"alert", "control"} <= self.sleeves.keys():
+            return empty
+        hist = {}
+        for name in ("alert", "control"):
+            rows = self.snapshot.load_history(self.sleeves[name][1])
+            buckets = {}
+            for r in rows:
+                stamp = dt.datetime.fromisoformat(r["ts"])
+                if stamp.tzinfo is None or r.get("value") is None or not math.isfinite(r["value"]):
+                    return empty
+                buckets[int(stamp.timestamp()) // self.RECORD_SECONDS] = r
+            hist[name] = buckets
+        common = sorted(hist["alert"].keys() & hist["control"].keys())
+        if len(common) < 2:
+            return empty
         series, returns = {}, {}
-        for name, rows in hist.items():
-            rows = [r for r in rows if dt.datetime.fromisoformat(r["ts"]) >= since and r.get("value")]
-            if not rows:
+        sample = sorted(set(common[::max(1, len(common) // 600)]) | {common[-1]})
+        for name in ("alert", "control", "spy"):
+            rows = hist["alert" if name == "spy" else name]
+            field = "spy" if name == "spy" else "value"
+            base = rows[common[0]].get(field)
+            if not base or base < 0 or not math.isfinite(base):
+                if name == "spy":
+                    continue
+                return empty
+            if name == "spy" and not rows[common[-1]].get(field):
                 continue
-            base = rows[0]["value"]
-            step = max(1, len(rows) // 600)
-            series[name] = [{"ts": r["ts"], "v": round(r["value"] / base * 100, 3)} for r in rows[::step]]
-            returns[name] = rows[-1]["value"] / base - 1
-        spy_rows = [r for r in hist.get("apex", []) if dt.datetime.fromisoformat(r["ts"]) >= since and r.get("spy")]
-        if spy_rows:
-            base = spy_rows[0]["spy"]
-            step = max(1, len(spy_rows) // 600)
-            series["spy"] = [{"ts": r["ts"], "v": round(r["spy"] / base * 100, 3)} for r in spy_rows[::step]]
-            returns["spy"] = spy_rows[-1]["spy"] / base - 1
-        return {"since": since.isoformat(), "series": series, "returns": returns}
+            series[name] = [
+                {"ts": rows[k]["ts"], "v": round(rows[k][field] / base * 100, 3)}
+                for k in sample if rows[k].get(field) is not None
+            ]
+            returns[name] = rows[common[-1]][field] / base - 1
+        return {"since": hist["alert"][common[0]]["ts"], "through": hist["alert"][common[-1]]["ts"],
+                "series": series, "returns": returns}
 
 
 # The page itself lives in scripts/web/ (index.html, app.css, app.js).
@@ -334,7 +419,10 @@ def serve(args) -> None:
 
     import web_features as wf
 
+    from jarvis.research.daily_signals import DailySignals
+
     book = LiveBook(args)
+    daily_signals = DailySignals(args.data_root)
     wf._STACK = book.free_stack
 
     def record_loop() -> None:
@@ -352,9 +440,10 @@ def serve(args) -> None:
             time.sleep(300)
 
     threading.Thread(target=record_loop, daemon=True, name="real-recorder").start()
-    chat = wf.ChatRunner()
     jobs = wf.Jobs(args.data_root / "paper/logs")
     chats = wf.ChatStore(args.data_root / "chat")
+    usage = wf.UsageTracker(args.data_root / "chat" / "usage.json")
+    agents = wf.AgentManager(chats, usage=usage)
     # A fresh secret per server start. Only the page this server renders can
     # read it (other sites cannot read a cross-origin page), so a request that
     # carries it came from the dashboard itself -- not from some other website
@@ -440,7 +529,7 @@ def serve(args) -> None:
         "state": (4, lambda: book.state()),
         "real": (15, lambda: book.real_state()),
         "market": (300, lambda: wf.market_view(book)),
-        "macro": (3600, lambda: wf.macro_view(book)),
+        "macro": (1800, lambda: wf.macro_view(book)),
         "sectors": (30, lambda: wf.sectors_view(book)),
         "mnews": (300, lambda: wf.market_news_view(book)),
         "research": (60, lambda: wf.research_view()),
@@ -550,42 +639,60 @@ def serve(args) -> None:
                 self._json(lambda: chats.delete(str(body.get("id") or "")))
             elif self.path == "/api/action":
                 self._json(lambda: jobs.start(str(body.get("name") or "")))
+            elif self.path == "/api/agents/send":
+                message = str(body.get("message") or "")[:20_000]
+                self._json(lambda: agents.send(message, str(body.get("agent_id") or "") or None,
+                                               str(body.get("session_id") or "") or None,
+                                               str(body.get("model") or ""),
+                                               str(body.get("effort") or "")))
+            elif self.path == "/api/agents/warm":
+                self._json(lambda: agents.warm(str(body.get("agent_id") or "") or None,
+                                               str(body.get("model") or ""),
+                                               str(body.get("effort") or "")))
+            elif self.path == "/api/agents/stop":
+                self._json(lambda: agents.stop(str(body.get("agent_id") or "")))
+            elif self.path == "/api/agents/dismiss":
+                self._json(lambda: agents.dismiss(str(body.get("agent_id") or "")))
+            elif self.path == "/api/terminal/open":
+                self._json(wf.open_terminal)
             elif self.path == "/api/chat":
+                # The single-stream form, kept for older pages: the turn runs as
+                # an agent (so it shows in Agents and finishes and is saved even
+                # if the browser goes away), and this relays its events.
                 message = str(body.get("message") or "").strip()[:20_000]
                 if not message:
                     self._send(b"empty", "text/plain", 400)
                     return
+                started = agents.send(message, None, body.get("session_id") or None)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                # Stream to the browser AND collect the turn for the history.
-                # The loop always runs to the end: if the browser disconnects
-                # (phone locked, tab closed) the reply still completes and is
-                # saved, rather than being abandoned mid-turn.
-                sid, text, tools, cost, alive = body.get("session_id") or None, [], [], None, True
-                for event in chat.stream(message, sid):
-                    kind = event.get("type")
-                    if kind == "text":
-                        text.append(event.get("text", ""))
-                    elif kind == "tool":
-                        tools.append(event.get("name", ""))
-                    elif kind == "error":
-                        text.append("\n\n**" + event.get("text", "") + "**")
-                    if event.get("session_id"):
-                        sid = event["session_id"]
-                    if kind == "done":
-                        cost = event.get("cost")
-                    if alive:
-                        try:
-                            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
-                            self.wfile.flush()
-                        except OSError:
-                            alive = False
-                try:
-                    chats.save_turn(sid or "", message, "".join(text).strip(), tools, cost)
-                except Exception as exc:  # the reply was delivered; only history failed
-                    print(f"chat history save failed: {type(exc).__name__}: {exc}", flush=True)
+
+                def emit(event: dict) -> bool:
+                    try:
+                        self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                        self.wfile.flush()
+                        return True
+                    except OSError:
+                        return False
+
+                if "error" in started:
+                    emit({"type": "error", "text": started["error"]})
+                    emit({"type": "done", "session_id": body.get("session_id"), "error": True})
+                    return
+                agent_id, since = started["agent"]["id"], 0
+                while True:
+                    state = agents.events(agent_id, since)
+                    if "error" in state:
+                        return
+                    for event in state["events"]:
+                        if not emit(event):
+                            return
+                    since = state["next"]
+                    if state["status"] != "working":
+                        return
+                    time.sleep(0.25)
             else:
                 self._send(b"not found", "text/plain", 404)
 
@@ -634,6 +741,15 @@ def serve(args) -> None:
             elif url.path in ("/api/sectors", "/api/macro", "/api/news/market"):
                 key = {"/api/sectors": "sectors", "/api/macro": "macro", "/api/news/market": "mnews"}[url.path]
                 self._json(lambda: cached(key, *warm_views[key]))
+            elif url.path == "/api/logo":
+                try:
+                    found = wf.logo_bytes(book, qs.get("symbol", ""))
+                except Exception:
+                    found = None
+                if found:
+                    self._send(found[0], found[1], cache_control="private, max-age=604800")
+                else:
+                    self._send(b"", "text/plain", 404, cache_control="private, max-age=3600")
             elif url.path == "/api/symbol":
                 sym = qs.get("symbol", "SPY")
                 self._json(lambda: cached(f"sym:{sym}", 120, lambda: wf.symbol_view(book, sym)))
@@ -641,6 +757,16 @@ def serve(args) -> None:
                 rng, est, brk = qs.get("range", "1M"), qs.get("estimate") == "1", qs.get("broker", "all")
                 self._json(lambda: cached(f"rhist:{rng}:{est}:{brk}", 30,
                                           lambda: wf.real_history(book, rng, est, brk)))
+            elif url.path == "/api/agents":
+                self._json(agents.list)
+            elif url.path == "/api/chat/meta":
+                self._json(lambda: {"models": wf.CHAT_MODELS, "usage": usage.snapshot()})
+            elif url.path.startswith("/api/agents/"):
+                aid = url.path.rsplit("/", 1)[-1]
+                since = int(qs["since"]) if qs.get("since", "").isdigit() else 0
+                turn = int(qs["turn"]) if qs.get("turn", "").isdigit() else None
+                wait = float(qs["wait"]) if qs.get("wait", "").isdigit() else 0.0
+                self._json(lambda: agents.events(aid, since, turn, wait))
             elif url.path == "/api/chats":
                 self._json(lambda: {"chats": chats.list(qs.get("q", ""))})
             elif url.path.startswith("/api/chats/"):
@@ -651,21 +777,35 @@ def serve(args) -> None:
                 self._json(lambda: jobs.get(self.path.rsplit("/", 1)[-1]))
             elif self.path.startswith("/api/controls"):
                 self._json(wf.controls_view)
-            elif url.path == "/api/state" and qs.get("sleeve", "apex") != "apex":
+            elif url.path == "/api/state" and "sleeve" in qs and qs["sleeve"] not in book.sleeves:
+                self._json(lambda: {"error": "Requested paper account unavailable."})
+            elif (url.path == "/api/state" and qs.get("sleeve") in book.sleeves
+                  and qs["sleeve"] != book.default_sleeve):
                 sleeve = qs["sleeve"]
                 self._json(lambda: cached(f"state:{sleeve}", 4, lambda: book.sleeve_state(sleeve)))
+            elif url.path == "/api/signal-performance":
+                self._json(lambda: daily_signals.view(dt.datetime.now(dt.UTC)))
+            elif url.path == "/api/timing":
+                from jarvis.apex.timing_coverage import timing_coverage
+
+                self._json(lambda: timing_coverage(book.root, dt.datetime.now(dt.UTC)))
             elif url.path == "/api/health":
+                from jarvis.core.clock import current_session, utc_now
+                from jarvis.core.enums import MarketSession
                 from jarvis.heartbeat import status as hb_status
+                from jarvis.readiness import readiness_warnings
 
                 def health() -> dict:
-                    from jarvis.core.clock import current_session
-                    from jarvis.core.enums import MarketSession
-
                     rel = args.data_root / "paper" / "release.json"
                     return {"jobs": hb_status(market_open=current_session() is MarketSession.REGULAR),
                             "release": json.loads(rel.read_text(encoding="utf-8")) if rel.exists() else None,
                             "exceptions": wf.exceptions(book)}
-                self._json(lambda: cached("health", 30, health))
+
+                # A previous successful poll must not mask a newly disabled job.
+                self._json(lambda: {
+                    **cached("health", 30, health),
+                    "readiness": readiness_warnings(args.data_root, utc_now()),
+                })
             elif url.path == "/api/apex/why":
                 syms = sorted({x.strip().upper() for x in qs.get("symbols", "").split(",") if x.strip()})[:40]
                 self._json(lambda: cached("apexwhy:" + ",".join(syms), 3600, lambda: wf.apex_breakdown(syms)))
@@ -700,6 +840,7 @@ def serve(args) -> None:
         if hasattr(signal, sig):
             signal.signal(getattr(signal, sig), signal.SIG_IGN)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    threading.Thread(target=daily_signals.run, daemon=True, name="daily-signals").start()
     print(f"JARVIS: http://127.0.0.1:{args.port}  (local only; chat has full access except "
           "real-money orders)", flush=True)
     server.serve_forever()

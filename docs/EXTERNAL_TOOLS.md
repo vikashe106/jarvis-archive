@@ -24,7 +24,7 @@ changes underneath it.
 ## What fits JARVIS
 
 Screened 2026-11-29 against this project's rules (`CLAUDE.md`, Data stack):
-**no new paid providers** (Tiingo Power and EODHD are the approved ones), primary sources first, and a new input is only useful
+**no new paid providers** (EODHD is the one approved paid provider; Tiingo's paid plan was cancelled 2026-12-10 and its free tier stays in use), primary sources first, and a new input is only useful
 if it can be read point-in-time for a backtest. Most of the 361 entries are
 brokers, paid platforms or websites without an API, and are out of scope. The
 notes below are our own assessments, not the directory's descriptions.

@@ -400,10 +400,25 @@ class CompanyFacts:
             key=lambda f: f.filed,
         )
 
-    def was_restated(self, concept: str, period_end: dt.date) -> bool:
-        """True when a later filing changed a previously reported value."""
-        versions = self.revisions(concept, period_end)
-        return len({round(f.value, 6) for f in versions}) > 1
+    def was_restated(
+        self, concept: str, period_end: dt.date, *, as_of: dt.date | None = None,
+        selected: XbrlFact | None = None,
+    ) -> bool:
+        """Compare like-for-like facts known at the cutoff, in filing order."""
+        seen: dict[tuple[str, dt.date | None], tuple[dt.date, float]] = {}
+        for fact in self.revisions(concept, period_end):
+            if as_of is not None and fact.filed > as_of:
+                continue
+            key = (fact.unit, fact.period_start)
+            if selected is not None and key != (selected.unit, selected.period_start):
+                continue
+            prior = seen.get(key)
+            value = round(fact.value, 6)
+            if prior is None:
+                seen[key] = (fact.filed, value)
+            elif prior[0] < fact.filed and prior[1] != value:
+                return True
+        return False
 
 
 # Units that appear on monetary-looking concepts but are not currencies.

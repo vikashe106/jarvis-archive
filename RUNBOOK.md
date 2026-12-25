@@ -2,6 +2,12 @@
 
 Operator procedures for JARVIS.
 
+> **Staleness note (audit 2026-12-13).** Written 2026-09. Where it names Tiingo Power or the
+> Webull paper book it is out of date: see `docs/SYSTEM_MAP.md` section 6 and `CLAUDE.md`,
+> "Data stack". The account in section 4 is the agentic account, which `CLAUDE.md` records as
+> empty; the real money is in a read-only account. Procedures that were not re-run in this audit
+> are UNVERIFIED.
+
 ---
 
 ## 1. First-time setup — populating credentials
@@ -22,7 +28,7 @@ notepad .env
 Fill in exactly these five values:
 
 ```ini
-TIINGO_API_TOKEN=<your Tiingo Power token>
+TIINGO_API_TOKEN=<your Tiingo token; free tier, the paid Power plan was cancelled>
 FRED_API_KEY=<your FRED key>
 FINNHUB_API_KEY=<your Finnhub key>
 MARKETAUX_API_TOKEN=<your Marketaux token>

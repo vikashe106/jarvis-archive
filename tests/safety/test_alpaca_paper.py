@@ -339,3 +339,37 @@ def test_quotes_carry_their_exchange_time_and_skip_unusable_rows() -> None:
 
 def test_quotes_without_any_key_return_nothing() -> None:
     assert alpaca_quotes(["TEST"], _settings()) == {}
+
+
+def test_snapshot_times_are_independent_and_spreads_use_the_book(monkeypatch):
+    import datetime as dt
+
+    from jarvis.apex.catalyst_paper import timely_trade
+    from scripts.run_paper_catalyst import _quote_diagnostic
+
+    received = dt.datetime(2026, 12, 14, 15, tzinfo=dt.UTC)
+    monkeypatch.setattr("jarvis.providers.broker.alpaca_paper.utc_now", lambda: received)
+    fresh = received.isoformat()
+    old = (received - dt.timedelta(seconds=31)).isoformat()
+
+    def snapshot(book_at, trade_at):
+        return {"latestQuote": {"bp": 97.5, "ap": 102.5, "t": book_at},
+                "latestTrade": {"p": 100, "t": trade_at}}
+
+    body = {"UNDATED": snapshot(None, fresh), "OLD": snapshot(old, fresh),
+            "PRINT": snapshot(fresh, None), "WIDE": snapshot(fresh, fresh),
+            "BAD": {"latestQuote": "broken"}, "OTHER": snapshot(fresh, fresh)}
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    quotes = alpaca_quotes(["UNDATED", "OLD", "PRINT", "WIDE", "BAD"],
+                           _settings(alpaca_api_key="k", alpaca_api_secret="s"), transport=transport)
+    assert set(quotes) == {"OLD", "PRINT", "WIDE"}
+    assert quotes["PRINT"].effective_price is None and not quotes["PRINT"].has_traded
+    assert not timely_trade(quotes["OLD"], "OLD", received)
+    assert quotes["WIDE"].spread_bps == Decimal(500)
+    checked = received + dt.timedelta(seconds=2)
+    record = _quote_diagnostic(quotes["OLD"], checked)
+    assert record["quote_age_at_receipt_s"] == 31
+    assert record["trade_age_at_receipt_s"] == 0
+    assert record["processing_s"] == 2
+    assert record["spread_bps"] == 500 and record["feed"] == "iex"
+    assert _quote_diagnostic(None, checked)["missing"]

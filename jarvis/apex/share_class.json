@@ -1,0 +1,6 @@
+{
+ "_doc": "Verified share-class mismatches: the filing's cover-page share count names one class while the price and consolidated earnings cover the whole entity (Up-C or multi-class). Market cap is understated by `ratio`, so E/P, OCF/P and B/M are inflated by 1/ratio and are dropped from the score. Add a name only from a measured comparison against an independent market cap or listing share count (jarvis.apex.sharecount.audit).",
+ "verified": "2026-09-19",
+ "evidence": "Measured against an independent market cap; controls CINF 1.005 and AAPL 1.003. Recorded in the jarvis/apex/sharecount.py module docstring.",
+ "mismatches": {"IBKR": 0.258, "EE": 0.293, "KNTK": 0.441}
+}

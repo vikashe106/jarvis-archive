@@ -43,11 +43,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
 
-from jarvis.core.clock import to_et
+from jarvis.core.clock import is_regular_hours, monitor_cutoff, to_et
 from jarvis.core.enums import CircuitBreakerReason
 from jarvis.risk.breakers import RiskState
 from jarvis.risk.policy import LossLimits
@@ -55,6 +55,46 @@ from jarvis.risk.policy import LossLimits
 __all__ = ["EquityMarks", "LossAssessment", "LossLimitMonitor", "LossStatus"]
 
 ZERO = Decimal("0")
+MONITORED_ACCOUNT = "Robinhood ****0002"
+
+
+class LossDataError(ValueError):
+    """Only fixed, operator-safe explanations may be shown by readiness."""
+
+
+def latest_external_flow(real: Path, now: dt.datetime) -> dt.datetime | None:
+    """A transfer hint invalidates a raw comparison. Never credit an inferred flow.
+
+    A display override cannot erase a possible transfer from a safety check.
+    The recorder is an early warning, not proof of complete cash-flow coverage.
+    """
+    from jarvis.apex.cashflows import EXTERNAL
+
+    latest = None
+    try:
+        try:
+            overrides = json.loads((real / "flows_overrides.json").read_bytes())
+        except FileNotFoundError:
+            overrides = {}
+        if not isinstance(overrides, dict):
+            raise ValueError
+        with (real / "flows.jsonl").open(encoding="utf-8") as entries:
+            for line in entries:
+                row = json.loads(line)
+                if not isinstance(row, dict) or not isinstance(row.get("account"), str):
+                    raise ValueError
+                if row["account"] != MONITORED_ACCOUNT:
+                    continue
+                stamp = dt.datetime.fromisoformat(row["ts"])
+                kinds = {row["kind"], overrides.get(row["id"], row["kind"])}
+                if (not stamp.tzinfo or stamp > now
+                        or not kinds <= EXTERNAL | {"fee", "income", "ignore"}):
+                    raise ValueError
+                if kinds & EXTERNAL and (latest is None or stamp > latest):
+                    latest = stamp
+    except (KeyError, OSError, TypeError, ValueError, OverflowError):
+        raise LossDataError("Transfer records unavailable or invalid.") from None
+    return latest
 
 
 class LossStatus(StrEnum):
@@ -137,14 +177,14 @@ class LossLimitMonitor:
         breaches: list[CircuitBreakerReason] = []
         reasons: list[str] = []
 
-        if equity_now is None or equity_now <= ZERO:
+        if equity_now is None or not equity_now.is_finite() or equity_now < ZERO:
             return LossAssessment(
                 status=LossStatus.UNKNOWN,
                 notes=("current equity is unavailable; no limit could be evaluated",),
             )
 
         def change(reference: Decimal | None, label: str) -> Decimal | None:
-            if reference is None or reference <= ZERO:
+            if reference is None or not reference.is_finite() or reference <= ZERO:
                 notes.append(f"{label} reference unavailable")
                 return None
             return (equity_now - reference) / reference
@@ -253,15 +293,15 @@ class EquityMarks:
     week_start_date: str = ""
     week_start: Decimal | None = None
     peak: Decimal | None = None
+    equity: Decimal | None = None
+    observed_at: dt.datetime | None = None
+    peak_at: dt.datetime | None = None
+    account: str = ""
+    basis_at: dt.datetime | None = None
 
     @classmethod
     def load(cls, path: Path) -> EquityMarks:
-        """Read marks from disk. A missing or unreadable file starts fresh.
-
-        Unreadable is deliberately not treated as a halt here: the loss monitor
-        already reports UNKNOWN when it has no references, which is the honest
-        state, and `RiskState.load` covers integrity of the risk state itself.
-        """
+        """Decode for inspection. Only load_live can admit a production baseline."""
         marks = cls(path=path)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -272,29 +312,95 @@ class EquityMarks:
             raw = data.get(key)
             return Decimal(str(raw)) if raw is not None else None
 
-        marks.session_date = str(data.get("session_date") or "")
-        marks.session_start = decimal("session_start")
-        marks.week_start_date = str(data.get("week_start_date") or "")
-        marks.week_start = decimal("week_start")
-        marks.peak = decimal("peak")
+        def instant(key: str) -> dt.datetime | None:
+            return dt.datetime.fromisoformat(data[key]) if key in data else None
+
+        if not isinstance(data, dict):
+            return marks
+        try:
+            marks.session_date = str(data.get("session_date") or "")
+            marks.session_start = decimal("session_start")
+            marks.week_start_date = str(data.get("week_start_date") or "")
+            marks.week_start = decimal("week_start")
+            marks.peak = decimal("peak")
+            marks.equity = decimal("equity")
+            marks.observed_at = instant("observed_at")
+            marks.peak_at = instant("peak_at")
+            marks.basis_at = instant("basis_at")
+            marks.account = data.get("account", "")
+        except (ValueError, TypeError, InvalidOperation, OverflowError):
+            return cls(path=path)
         return marks
 
-    def save(self) -> None:
-        """Persist atomically. Never raises: losing a mark must not stop a run."""
+    @classmethod
+    def load_live(cls, path: Path, now: dt.datetime) -> EquityMarks:
+        """Never bootstrap from the first observation after a crash or transfer."""
+        m = cls.load(path)
+        if m.account != MONITORED_ACCOUNT:
+            raise LossDataError("No account-verified loss baseline. Reconcile prior marks.")
+        times = (m.basis_at, m.peak_at, m.observed_at)
+        if any(t is None or t.tzinfo is None for t in times):
+            raise LossDataError("Loss history lacks dated references.")
+        if not m.basis_at <= m.peak_at <= m.observed_at <= now:
+            raise LossDataError("Loss history timestamps disagree.")
+        day = to_et(m.observed_at).date()
+        year, week, _ = day.isocalendar()
+        if (m.session_date != day.isoformat() or m.week_start_date != f"{year}-W{week:02d}"
+                or not is_regular_hours(m.observed_at) or not is_regular_hours(m.peak_at)):
+            raise LossDataError("Loss history session mismatch.")
+        levels = (m.session_start, m.week_start, m.peak)
+        if (any(v is None or not v.is_finite() or v <= ZERO for v in levels)
+                or m.equity is None or not m.equity.is_finite() or m.equity < ZERO
+                or max(*levels, m.equity) != m.peak
+                or (m.peak_at == m.observed_at and m.equity != m.peak)):
+            raise LossDataError("Loss history has missing or inconsistent balances.")
+        flow = latest_external_flow(path.parent.parent / "real", now)
+        if flow is not None and flow >= m.basis_at:
+            raise LossDataError(f"Possible transfer on {flow.date()} requires reconciliation.")
+        if m.observed_at < monitor_cutoff(now):
+            raise LossDataError("Gap in monitored equity. Reconcile missing observations.")
+        return m
+
+    def assess(self, monitor: LossLimitMonitor) -> LossAssessment:
+        assessment = monitor.assess(
+            equity_now=self.equity,
+            equity_session_start=self.session_start,
+            equity_week_start=self.week_start,
+            equity_peak=self.peak,
+        )
+        if assessment.is_breached:
+            context = (
+                f"{MONITORED_ACCOUNT} raw USD portfolio total {self.equity} at {self.observed_at}, "
+                f"day reference {self.session_start}, week reference {self.week_start}, "
+                f"peak {self.peak} at {self.peak_at}, basis {self.basis_at}. "
+                "No transfer adjustment."
+            )
+            assessment.reasons = tuple(f"{reason}. {context}" for reason in assessment.reasons)
+        return assessment
+
+    def save(self) -> bool:
+        """Return false on write failure. A monitor must never report success then."""
         payload = {
             "session_date": self.session_date,
             "session_start": str(self.session_start) if self.session_start else None,
             "week_start_date": self.week_start_date,
             "week_start": str(self.week_start) if self.week_start else None,
-            "peak": str(self.peak) if self.peak else None,
+            "peak": str(self.peak) if self.peak is not None else None,
+            "account": self.account,
+            "equity": str(self.equity) if self.equity is not None else None,
+            **{k: v.isoformat() for k, v in (
+                ("observed_at", self.observed_at), ("peak_at", self.peak_at),
+                ("basis_at", self.basis_at),
+            ) if v is not None},
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(self.path.suffix + ".tmp")
             tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             tmp.replace(self.path)
+            return True
         except (OSError, ValueError):
-            pass
+            return False
 
     def observe(self, equity: Decimal, now: dt.datetime) -> EquityMarks:
         """Fold in the current equity and roll the marks forward if due.
@@ -303,17 +409,28 @@ class EquityMarks:
         what a "daily" limit means. Keying on UTC would roll the day over at
         20:00 ET and reset the limit in the middle of the after-hours session.
         """
+        if not equity.is_finite() or equity < ZERO:
+            raise LossDataError("Invalid equity observation.")
+        if self.basis_at and self.equity == ZERO:
+            raise LossDataError("Reconcile the zero balance before continuing the series.")
+        if self.observed_at and now < self.observed_at:
+            raise LossDataError("Out-of-order equity observation.")
         eastern = to_et(now)
         session_key = eastern.date().isoformat()
         # ISO week, so a week rolls at Monday rather than on a floating offset.
         year, week, _ = eastern.date().isocalendar()
         week_key = f"{year}-W{week:02d}"
 
+        # A verified rolling series carries the previous close across the gap.
+        # Without a verified baseline only an isolated research series is possible.
+        opening = self.equity if self.basis_at is not None else equity
         if self.session_date != session_key:
             self.session_date = session_key
-            self.session_start = equity
+            self.session_start = opening
         if self.week_start_date != week_key:
             self.week_start_date = week_key
-            self.week_start = equity
-        self.peak = equity if self.peak is None else max(self.peak, equity)
+            self.week_start = opening
+        if self.peak is None or equity > self.peak:
+            self.peak, self.peak_at = equity, now
+        self.equity, self.observed_at = equity, now
         return self

@@ -41,15 +41,16 @@ every time it ran.
 from __future__ import annotations
 
 import datetime as dt
-from collections import Counter
 import hashlib
 import json
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from jarvis.apex.conviction import ConvictionScore, score
 from jarvis.apex.exits import ExitPolicy, thesis_break
 from jarvis.apex.filers import load_registry
+from jarvis.apex.sharecount import known_mismatch
 
 APEX_STATE_PATH = Path(__file__).resolve().parents[2] / "data/live/apex_scan_state.json"
 
@@ -160,6 +161,10 @@ class ScanState:
     A symbol here has cleared `SCAN_FLOOR + ALERT_BAND` and has not since
     fallen below `SCAN_FLOOR - ALERT_BAND`, so it must not be announced again.
     Absent from the latch means armed."""
+
+    def top_symbols(self, limit: int = 25) -> list[str]:
+        """Saved JSON keys are alphabetical. Restore score order explicitly."""
+        return sorted(self.conviction, key=lambda s: (-self.conviction[s], s))[:limit]
 
     @classmethod
     def load(cls, path: Path) -> ScanState:
@@ -691,6 +696,7 @@ def score_row(symbol: str, row: dict[str, float | None]) -> ConvictionScore:
         reporting_currency=currency,
         fx_converted=bool(row.get("fx_converted", False)),
         is_adr=registry.is_adr(symbol),
+        share_class_ratio=known_mismatch(symbol),
         earnings_yield=row.get("earnings_yield"),
         ocf_yield=row.get("operating_cash_flow_yield"),
         book_to_market=row.get("book_to_market"),

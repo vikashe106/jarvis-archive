@@ -25,27 +25,33 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from jarvis.paths import data_root
 from jarvis.providers.sic import sector_for
 from jarvis.research.anomaly_features import (
     idiosyncratic_volatility,
     pct_of_52_week_high,
 )
+from jarvis.research.bar_integrity import clean_bars, volume_in_adjusted_shares
+from jarvis.research.security_events import registered
 from jarvis.research.swing_features import compute_features
 from jarvis.research.swing_panel import PanelConfig, build_labels
-from jarvis.storage.bars import BarRepository
+from jarvis.storage.bars import BarRepository, apply_close_factor
 from jarvis.storage.liquid_universe import LiquidUniverseRepository
 
 REPO = Path(__file__).resolve().parent.parent
-BARS = REPO / "data/historical"
-SNAPSHOTS = REPO / "data/reference/liquid_universe"
-OUT = REPO / "data/panels"
+# The configured data root, not this checkout's data/ folder: a worktree's own
+# data/ is usually empty, and a build there would silently read nothing.
+DATA = data_root()
+BARS = DATA / "historical"
+SNAPSHOTS = DATA / "reference/liquid_universe"
+OUT = DATA / "panels"
 BENCHMARK = "SPY"
 
 
 def load_sectors() -> dict[str, str]:
     import json
 
-    path = REPO / "data/reference/sectors.json"
+    path = DATA / "reference/sectors.json"
     if not path.exists():
         return {}
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -98,6 +104,7 @@ def build(
     limit: int | None,
     out_path: Path,
     horizons: tuple[int, ...] | None = None,
+    delisting_recovery: float = 1.0,
 ) -> Path:
     bars = BarRepository(BARS)
     store = LiquidUniverseRepository(SNAPSHOTS)
@@ -109,18 +116,22 @@ def build(
         symbols = symbols[:limit]
     print(f"{len(symbols):,} symbols appear in at least one snapshot")
 
-    data_end = max(
-        (bars.coverage(s).end for s in symbols[:200] if bars.coverage(s).end),
-        default=dt.date.today(),
-    )
-    print(f"data end taken as {data_end}")
-
-    config = PanelConfig(horizons=horizons) if horizons else PanelConfig()
+    config = PanelConfig(delisting_recovery=delisting_recovery)
+    if horizons:
+        config = PanelConfig(horizons=horizons, delisting_recovery=delisting_recovery)
     bench_frame = bars.read(BENCHMARK, adjustment="split", adjust_ohlc=True)
+    # The data end is the benchmark's last session (audit A75): taking the max
+    # over the first 200 tickers made the cutoff depend on ticker order.
+    data_end = bench_frame["date"].iloc[-1]
+    data_end = data_end if isinstance(data_end, dt.date) else pd.Timestamp(data_end).date()
+    print(f"data end taken as {data_end} (last {BENCHMARK} session)")
+    events = registered()
+    cleaning = {"after_terminal": 0, "placeholders": 0, "symbols_cleaned": 0}
     # The market series for idiosyncratic volatility. Read once: it is the same
     # regression input for every name.
     market = bench_frame[["date", "adj_close"]]
-    bench = build_labels(bench_frame, data_end, config).set_index("date")
+    sessions = bench_frame["date"].tolist()  # the exchange calendar, from the benchmark
+    bench = build_labels(bench_frame, data_end, config, sessions=sessions).set_index("date")
 
     windows = {
         symbol: group[["from", "until"]].to_records(index=False)
@@ -140,8 +151,21 @@ def build(
     for i, symbol in enumerate(symbols, 1):
         if i % 100 == 0:
             print(f"  {i:,}/{len(symbols):,}", flush=True)
-        frame = bars.read(symbol, adjustment="split", adjust_ohlc=True)
-        if frame.empty or len(frame) < 320:
+        frame = bars.read(symbol, adjustment="split")
+        event = events.get(symbol.upper())
+        frame, removed = clean_bars(frame, event.last_trade if event else None)
+        # Volume into split-adjusted shares BEFORE the price is back-adjusted, so
+        # dollar_volume is the turnover that actually happened (stored volume is
+        # raw; see volume_in_adjusted_shares).
+        frame = apply_close_factor(volume_in_adjusted_shares(frame))
+        if removed["after_terminal"] or removed["placeholders"]:
+            cleaning["symbols_cleaned"] += 1
+            cleaning["after_terminal"] += removed["after_terminal"]
+            cleaning["placeholders"] += removed["placeholders"]
+        # No minimum file length (audit A75): requiring 320 bars over the WHOLE
+        # file admitted a name only if it survived long enough, which is
+        # survivorship. Features carry NaN until their own warm-up instead.
+        if len(frame) < 2:
             continue
 
         features = compute_features(frame)
@@ -149,7 +173,7 @@ def build(
         # not part of the incremental family.
         features["pct_of_52w_high"] = pct_of_52_week_high(frame).to_numpy()
         features["idio_vol_60d"] = idiosyncratic_volatility(frame, market).to_numpy()
-        labels = build_labels(frame, data_end, config)
+        labels = build_labels(frame, data_end, config, sessions=sessions)
         merged = features.merge(labels, on="date", how="inner")
         merged = merged[merged["date"] >= since]
         if merged.empty:
@@ -192,7 +216,46 @@ def build(
     writer.close()
     print()
     print(f"{total_rows:,} rows from {kept_symbols:,} symbols -> {out_path}")
+    _write_manifest(out_path, since=since, data_end=data_end, config=config, store=store,
+                    rows=total_rows, symbols=kept_symbols, cleaning=cleaning)
     return out_path
+
+
+def _write_manifest(out_path: Path, **facts) -> None:
+    """Sidecar recording what the panel was built from (audit A72).
+
+    A study that reads the panel can verify the universe snapshots, terminal
+    events and code revision it depends on instead of assuming them.
+    """
+    import hashlib
+    import json
+    import subprocess
+
+    store = facts.pop("store")
+    config = facts.pop("config")
+    snapshots = {d.isoformat(): hashlib.sha256(store.path_for(d).read_bytes()).hexdigest()[:16]
+                 for d in store.dates()}
+    try:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True,
+                                text=True, timeout=10).stdout.strip()
+        dirty = bool(subprocess.run(["git", "status", "--porcelain", "--", "jarvis", "scripts"],
+                                    cwd=REPO, capture_output=True, text=True, timeout=30).stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        commit, dirty = None, None
+    events = Path(__file__).resolve().parent.parent / "jarvis/research/security_events.json"
+    manifest = {
+        "panel": out_path.name, "built_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "code_commit": commit, "code_dirty": dirty,
+        "since": str(facts.pop("since")), "data_end": str(facts.pop("data_end")),
+        "horizons": list(config.horizons), "delisting_recovery": config.delisting_recovery,
+        "labels": "next open to open h sessions later; gap-crossing labels exit_kind=gap with no return",
+        "universe": str(SNAPSHOTS), "universe_snapshots_sha256_16": snapshots,
+        "terminal_events_sha256_16": hashlib.sha256(events.read_bytes()).hexdigest()[:16],
+        **facts,
+    }
+    path = out_path.with_suffix(".manifest.json")
+    path.write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    print(f"manifest -> {path}")
 
 
 def main() -> int:
@@ -200,6 +263,10 @@ def main() -> int:
     parser.add_argument("--since", default="2024-04-01")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--out", default="swing_panel.parquet")
+    parser.add_argument("--delisting-recovery", type=float, default=1.0,
+                        help="fraction of the last traded close a name that stops trading realises. "
+                             "1.0 (default) records the last price; labels keep exit_kind=delisted so "
+                             "any haircut can be applied downstream. Panels before 2026-12-15 used 0.30.")
     parser.add_argument(
         "--horizons",
         nargs="*",
@@ -214,11 +281,16 @@ def main() -> int:
     args = parser.parse_args()
 
     OUT.mkdir(parents=True, exist_ok=True)
+    target = OUT / args.out
+    if target.exists():
+        # Saved panels are the evidence behind ledger entries. Never overwrite.
+        raise SystemExit(f"{target} exists; choose a new --out name")
     path = build(
         dt.date.fromisoformat(args.since),
         args.limit or None,
-        OUT / args.out,
+        target,
         tuple(args.horizons) if args.horizons else None,
+        args.delisting_recovery,
     )
 
     # Summaries read back only the columns each one needs. Loading the whole

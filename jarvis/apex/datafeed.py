@@ -61,6 +61,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from jarvis.apex.freshness import SESSIONS_FRESH
+from jarvis.core.clock import previous_trading_day, utc_now
+from jarvis.paths import data_root
+from jarvis.research.freshness import last_complete_session
 from jarvis.storage.bars import BarRepository
 
 __all__ = [
@@ -75,8 +79,8 @@ __all__ = [
 ]
 
 REPO = Path(__file__).resolve().parents[2]
-PANEL = REPO / "data/panels/fundamental_panel.parquet"
-BETAS = REPO / "data/reference/betas.json"
+PANEL = data_root() / "panels/fundamental_panel.parquet"
+BETAS = data_root() / "reference/betas.json"
 
 # Below this, the "beta" is the Blume shrinkage prior rather than a measurement.
 #
@@ -92,8 +96,8 @@ BETAS = REPO / "data/reference/betas.json"
 # of two inputs to a dimension carrying 8% of the weight rather than a dimension
 # of its own.
 MIN_BETA_R2 = 0.05
-SNAPSHOT = REPO / "data/panels/apex_snapshot.parquet"
-PRICES = REPO / "data/historical/daily"
+SNAPSHOT = data_root() / "panels/apex_snapshot.parquet"
+PRICES = data_root() / "historical/daily"
 TRADING_DAYS = 252
 
 
@@ -148,11 +152,23 @@ def load_panel(path: Path | None = None) -> pd.DataFrame:
     """
     target, _ = preferred_source(path)
     frame = pd.read_parquet(target)
-    frame = frame.sort_values("date")
-    return frame.groupby("symbol", as_index=False).last()
+    # GroupBy.last skips nulls column by column, mixing different vintages.
+    return (frame.sort_values("date", kind="stable").drop_duplicates("symbol", keep="last")
+            .sort_values("symbol").reset_index(drop=True))
 
 
-def price_metrics(symbol: str, *, prices_dir: Path | None = None) -> dict[str, float]:
+def recent_sessions(end: dt.date) -> set[dt.date]:
+    """Dates accepted by the existing APEX freshness threshold."""
+    sessions = {end}
+    for _ in range(SESSIONS_FRESH):
+        end = previous_trading_day(end)
+        sessions.add(end)
+    return sessions
+
+
+def price_metrics(
+    symbol: str, *, prices_dir: Path | None = None, sessions: set[dt.date] | None = None,
+) -> dict[str, float]:
     """Annualised volatility, the 200-day average, and the last close.
 
     Uses the SPLIT-ADJUSTED series. Reading the raw `close` column instead put a
@@ -176,6 +192,12 @@ def price_metrics(symbol: str, *, prices_dir: Path | None = None) -> dict[str, f
     closes = frame[column].astype("float64").dropna()
     if len(closes) < 200:
         return {}
+    if sessions is not None:
+        if closes.index[-1] != frame.index[-1]:
+            return {}
+        last = pd.Timestamp(frame["date"].iloc[-1]).date()
+        if last not in sessions or not np.isfinite(closes.iloc[-1]) or closes.iloc[-1] <= 0:
+            return {}
 
     returns = np.log(closes / closes.shift(1)).dropna()
     if len(returns) < 60:
@@ -200,6 +222,7 @@ def scan_inputs(
     names CONSIDERED, not the number scored, so the digest can say "985 of 3618"
     rather than quietly implying the whole universe was searched.
     """
+    sessions = recent_sessions(last_complete_session(utc_now()))
     panel = load_panel(panel_path)
     betas = load_betas()
     if limit is not None:
@@ -208,7 +231,7 @@ def scan_inputs(
     rows: list[tuple[str, dict[str, float | None]]] = []
     for record in panel.to_dict("records"):
         symbol = str(record["symbol"])
-        metrics = price_metrics(symbol, prices_dir=prices_dir)
+        metrics = price_metrics(symbol, prices_dir=prices_dir, sessions=sessions)
         if not metrics:
             continue
         beta = betas.get(symbol.upper())
@@ -264,6 +287,8 @@ def input_fingerprint(explicit: Path | None = None, *, benchmark: str = "SPY") -
     except (OSError, ValueError, KeyError):
         parts.append("no-bars")
 
+    # Eligibility changes after a close even if the entire price feed freezes.
+    parts.extend((last_complete_session(utc_now()).isoformat(), str(SESSIONS_FRESH)))
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
 
 

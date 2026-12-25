@@ -259,6 +259,8 @@ def test_order_placement_is_in_the_write_set() -> None:
     """The specific tool that spends money must be gated."""
     assert "place_equity_order" in WRITE_TOOLS
     assert "cancel_equity_order" in WRITE_TOOLS
+    assert "place_advanced_order" in WRITE_TOOLS
+    assert "cancel_advanced_order" in WRITE_TOOLS
 
 
 def test_write_gate_defaults_to_read_only(oauth) -> None:
@@ -562,3 +564,14 @@ def test_client_registration_is_chunked_too(chunked_store) -> None:
     )
     store.save_client(registration)
     assert store.load_client().client_id == registration.client_id
+
+
+def test_unknown_tools_refused_before_initialization(oauth, monkeypatch) -> None:
+    client = RobinhoodMcpClient(oauth)
+    monkeypatch.setattr(client, "initialize", lambda: pytest.fail("unexpected initialization"))
+    monkeypatch.setattr(client, "_post", lambda *_: pytest.fail("unexpected transport"))
+    for name in ("get_new_operation", "GET_ACCOUNTS", "get_accounts ", ""):
+        with pytest.raises(McpWriteBlocked):
+            client.call_tool(name)
+        with pytest.raises(McpWriteBlocked):
+            client._request("tools/call", {"name": name})

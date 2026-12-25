@@ -119,3 +119,34 @@ def test_sales_expired_and_cancelled_stops_and_overnight_are_not_coverage():
                   {"time_in_force": "gfd", "created_at": "2026-08-31T14:00:00Z"}):
         assert "UNPROTECTED" in describe("ABC", Decimal(1), [{**STOP, **patch}], MANUAL, NOW)
     assert "UNKNOWN" in describe("ABC", Decimal(1), [STOP], MANUAL, NOW.replace(hour=21))
+
+
+def test_coverage_result_survives_restart_without_disabling_the_monitor(tmp_path):
+    from jarvis.research.freshness import monitor_checks
+    from jarvis.scheduler.loop import ScheduledJob, Scheduler
+    from scripts.run_scheduler import _coverage_report
+
+    client = Client()
+    path = tmp_path / "scheduler_state.json"
+    job = ScheduledJob("reconcile", 300, lambda: _coverage_report(client, NOW))
+    scheduler = Scheduler([job])
+    assert job.execute(NOW).ok and job.monitor_clear is True
+    client.positions["data"]["positions"][0]["quantity"] = "2"
+    for _ in range(6):
+        assert job.execute(NOW).ok
+    assert job.monitor_clear is False and not job.is_disabled
+    assert not scheduler.health(NOW).is_healthy
+    scheduler.save_state(path)
+
+    restored = ScheduledJob("reconcile", 300, job.run)
+    Scheduler([restored]).load_state(path)
+    assert restored.monitor_clear is False and restored.last_success == NOW
+    for value in (False, None, "true", 1):
+        jobs = {"reconcile": {"last_success": NOW.isoformat(), "monitor_clear": value}}
+        check = next(c for c in monitor_checks(jobs, NOW) if c.name == "job reconcile")
+        assert not check.ok
+    client.orders["data"]["orders"] = []
+    assert restored.execute(NOW).ok and restored.monitor_clear is False
+    client.orders["data"]["orders"] = [dict(STOP, quantity="2")]
+    assert restored.execute(NOW).ok and restored.monitor_clear is True
+    assert Scheduler([restored]).health(NOW).is_healthy

@@ -11,11 +11,7 @@ sessions, and a system meant to run for weeks must survive that without an
 operator. Retrying more than once on an auth failure would turn a revoked
 credential into a silent hammering loop, so it does not.
 
-*Write tools are gated at the client.* `call_tool` refuses anything in
-`WRITE_TOOLS` unless `allow_writes=True` was passed at construction. This is not
-the real safety boundary -- the Execution Engine and RiskManager are -- but it
-means a read-only component that acquires a client cannot place an order even
-by accident.
+Only reviewed read operations are available through this client.
 """
 
 from __future__ import annotations
@@ -35,6 +31,19 @@ from jarvis.providers.broker.oauth import (
 
 PROTOCOL_VERSION = "2025-06-18"
 
+READ_TOOLS = frozenset({
+    "get_accounts", "get_portfolio", "get_equity_positions", "get_equity_orders",
+    "get_equity_quotes", "get_equity_tradability", "get_equity_historicals",
+    "get_equity_fundamentals", "get_earnings_calendar", "get_index_quotes",
+    "get_option_chains", "get_option_instruments", "get_option_quotes",
+    "get_option_historicals",
+})
+
+
+def _require_read_tool(name: object) -> None:
+    if not isinstance(name, str) or name not in READ_TOOLS or name in WRITE_TOOLS:
+        raise McpWriteBlocked("Tool unavailable on the read-only client")
+
 # Every tool that can change account state or money. Enumerated explicitly
 # rather than pattern-matched on the name, because a future tool called
 # something innocuous must fail closed by being absent from the read-only path.
@@ -48,6 +57,11 @@ WRITE_TOOLS = frozenset(
         "cancel_crypto_order",
         "exercise_option",
         "cancel_option_exercise",
+        # Advanced (multi-leg / conditional) orders: present on the connector's tool
+        # list as observed 2026-12-13 and missing from this set until then.
+        "place_advanced_order",
+        "cancel_advanced_order",
+        "decline_trade_approval",
         "create_watchlist",
         "update_watchlist",
         "add_to_watchlist",
@@ -203,6 +217,8 @@ class RobinhoodMcpClient:
         return response
 
     def _request(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        if method == "tools/call":
+            _require_read_tool((params or {}).get("name"))
         payload = {
             "jsonrpc": "2.0",
             "id": self._next_id(),
@@ -245,13 +261,8 @@ class RobinhoodMcpClient:
         return result.get("tools", [])
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
-        """Invoke a tool, refusing writes unless explicitly permitted."""
-        if name in WRITE_TOOLS and not self.allow_writes:
-            raise McpWriteBlocked(
-                f"tool {name!r} can change account state and this client is "
-                "read-only. Order placement belongs to the Execution Engine, "
-                "after the full risk pipeline."
-            )
+        """Reject unreviewed names before initialization or authentication."""
+        _require_read_tool(name)
         self.initialize()
         result = self._request("tools/call", {"name": name, "arguments": arguments or {}})
         return self._unwrap(result)

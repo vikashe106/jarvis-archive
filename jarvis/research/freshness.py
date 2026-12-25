@@ -28,7 +28,13 @@ import random
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from jarvis.core.clock import ET, is_trading_day, regular_close_time, trading_days_between
+from jarvis.core.clock import (
+    ET,
+    is_trading_day,
+    monitor_cutoff,
+    regular_close_time,
+    trading_days_between,
+)
 
 __all__ = ["JOB_MAX_AGE", "Check", "check_all", "sessions_missing"]
 
@@ -56,6 +62,38 @@ class Check:
     ok: bool
     as_of: str | None
     detail: str
+
+
+def monitor_checks(jobs: dict, now: dt.datetime) -> list[Check]:
+    """Allow three five-minute polling intervals, counting only regular hours."""
+    from jarvis.scheduler.loop import ACCOUNT_MONITORS
+
+    cutoff = monitor_cutoff(now)
+    checks = []
+    for name in ACCOUNT_MONITORS:
+        row = jobs.get(name)
+        row = row if isinstance(row, dict) else {}
+        stamp = row.get("last_success")
+        age = _age(stamp, now)
+        if row.get("disabled_reason"):
+            detail = "DISABLED"
+        elif row.get("consecutive_failures"):
+            detail = "last attempt failed"
+        elif age is None or age < dt.timedelta(0):
+            detail = "missing or invalid success time"
+        elif now - age < cutoff:
+            detail = "stale"
+        elif row.get("monitor_clear") is False:
+            detail = {"reconcile": "incomplete stop coverage",
+                      "loss_limits": "loss limit breach or measurement unverified",
+                      "position_monitor": "unresolved exit or escalation"}[name]
+        elif row.get("monitor_clear") is not True:
+            detail = "no verified check result"
+        else:
+            detail = "recent run"
+        checks.append(Check(f"job {name}", detail == "recent run",
+                            stamp if age is not None else None, detail))
+    return checks
 
 
 def last_complete_session(now: dt.datetime) -> dt.date:
@@ -185,6 +223,7 @@ def check_all(data: Path, now: dt.datetime, *, universe: list[str] | None = None
     else:
         out.append(Check("earnings calendar", False, None, "missing"))
 
+    out.extend(monitor_checks(jobs or {}, now))
     for name, limit in JOB_MAX_AGE.items():
         row = (jobs or {}).get(name)
         if row is None:
@@ -192,11 +231,11 @@ def check_all(data: Path, now: dt.datetime, *, universe: list[str] | None = None
             continue
         if row.get("disabled_reason"):
             out.append(Check(f"job {name}", False, row.get("last_success"),
-                             f"DISABLED: {str(row['disabled_reason'])[:80]}"))
+                             "DISABLED"))
             continue
         age = _age(row.get("last_success"), now)
-        out.append(Check(f"job {name}", age is not None and age <= limit, row.get("last_success"),
-                         f"last success {age} ago (limit {limit})" if age else "never succeeded"))
+        out.append(Check(f"job {name}", age is not None and dt.timedelta(0) <= age <= limit, row.get("last_success"),
+                         f"last success {age} ago (limit {limit})" if age is not None else "never succeeded"))
     return out
 
 

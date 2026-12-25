@@ -52,6 +52,7 @@ from jarvis.core.enums import (
     StrategyState,
     TradingMode,
 )
+from jarvis.core.events import MarketEvent
 from jarvis.core.market import PriceBook, Quote, Tradability
 from jarvis.core.orders import OrderIntent
 from jarvis.core.pipeline import GateLedger, PipelineStage
@@ -157,6 +158,14 @@ class SubmissionOutcomeUnknown(RuntimeError):
     reconciliation against the broker, by a human or by the reconciler, never an
     automatic resend.
     """
+
+
+def _require_account_monitoring() -> None:
+    from jarvis.readiness import account_monitor_warnings
+    from jarvis.risk.breakers import DEFAULT_STATE_PATH
+
+    if account_monitor_warnings(DEFAULT_STATE_PATH.parent.parent, utc_now()):
+        raise SubmissionRefused("account monitoring unavailable or stale")
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +316,7 @@ class DecisionEngine:
         approved_model_versions: set[str] | None = None,
         confidence: ConfidenceEstimate | None = None,
         earnings_calendar: EarningsCalendar | None = None,
+        events: list[MarketEvent] | None = None,
         unverified_high_severity: bool = False,
         clock_drift_seconds: float | None = None,
         now: dt.datetime | None = None,
@@ -366,7 +376,8 @@ class DecisionEngine:
             outcome,
             PipelineStage.PORTFOLIO_STATE,
             passed=deployable > 0,
-            reason=f"deployable {deployable}",
+            reason=("missing position marks: " + ", ".join(portfolio.unpriced_positions)
+                    if portfolio.unpriced_positions else f"deployable {deployable}"),
         ):
             return outcome
 
@@ -482,6 +493,9 @@ class DecisionEngine:
             regime,
             quote,
             confidence=confidence,
+            # The catalyst runner uses the shadow risk manager. Paper evidence
+            # must never open a new authorization path for live decisions.
+            events=events if self.risk_manager.trading_mode is TradingMode.SHADOW else None,
             validation_passed=validation_passed,
             deflated_sharpe=deflated_sharpe,
             pbo=pbo,
@@ -585,7 +599,6 @@ class DecisionEngine:
         assert position is not None
         sellable = min(position.quantity, position.sellable_quantity)
         price = quote.effective_price
-        outcome.final_quantity = sellable
 
         # Freshness is recorded but never blocks an exit: refusing to reduce
         # risk because a quote is a few seconds old is the wrong failure
@@ -621,13 +634,17 @@ class DecisionEngine:
             reason="exit of an existing position",
         ):
             return outcome
+        decision = self.risk_manager.evaluate_exit(proposal.signal, portfolio, now=now)
+        proposal.risk_decision = outcome.risk_decision = decision
         if not self._record(
             outcome,
             PipelineStage.RISK_MANAGER,
-            passed=True,
-            reason="risk reduction is always permitted",
+            passed=decision.is_approved,
+            reason="; ".join(decision.reasons) or str(decision.verdict),
         ):
             return outcome
+        sellable = min(sellable, decision.approved_quantity or Decimal("0"))
+        outcome.final_quantity = sellable
         if not self._record(
             outcome,
             PipelineStage.POSITION_SIZING,
@@ -888,6 +905,7 @@ class ExecutionEngine:
                 raise SubmissionRefused("missing entry approval window")
             window.check(intent.session)
             if self.mode is ExecutionMode.LIVE:
+                _require_account_monitoring()
                 try:
                     accounts = response_rows(venue.client.get_accounts(), "accounts")
                     if select_account(accounts, "0002", agentic=True) != approval.account:
@@ -912,6 +930,7 @@ class ExecutionEngine:
             try:
                 window.check(intent.session)
                 if self.mode is ExecutionMode.LIVE:
+                    _require_account_monitoring()
                     if (venue.account_number != approval.account
                             or self.settings is not settings or not settings.is_live_trading
                             or settings.robinhood_account_number != approval.account

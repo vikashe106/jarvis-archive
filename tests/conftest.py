@@ -34,6 +34,17 @@ from jarvis.risk.policy import RiskPolicy
 
 
 @pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings fixtures must not inherit desktop credentials or live permissions."""
+    import os
+
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    for name in tuple(os.environ):
+        if name.lower() in Settings.model_fields:
+            monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Hard-block outbound sockets for the whole suite."""
 

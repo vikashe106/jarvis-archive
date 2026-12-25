@@ -429,6 +429,10 @@ def score(
     #: conversion happened may pass True, which is the snapshot builder.
     fx_converted: bool = False,
     is_adr: bool | None = None,
+    #: Filed-to-listed share ratio of a VERIFIED share-class mismatch (Up-C or
+    #: multi-class). Market cap is wrong by that factor, so every market-cap
+    #: ratio is dropped. None means not known to be wrong.
+    share_class_ratio: float | None = None,
     earnings_yield: float | None = None,
     ocf_yield: float | None = None,
     book_to_market: float | None = None,
@@ -531,6 +535,15 @@ def score(
             "converted -- no daily rate is published for that currency. Every "
             "market-cap ratio divides a foreign-currency numerator by a USD "
             "price and is inflated by the exchange rate, so all are discarded"
+        )
+        earnings_yield = ocf_yield = book_to_market = None
+
+    share_class_note: str | None = None
+    if share_class_ratio is not None and not (0.85 <= share_class_ratio <= 1.15):
+        share_class_note = (
+            f"share-class mismatch (filed/listed shares {share_class_ratio:.3f}): market cap is "
+            f"misscaled about {max(share_class_ratio, 1 / share_class_ratio):.1f}x, so the market-cap "
+            "ratios (E/P, OCF/P, B/M) are dropped rather than ranked"
         )
         earnings_yield = ocf_yield = book_to_market = None
 
@@ -685,6 +698,8 @@ def score(
             )
     if currency_note:
         notes.append(currency_note)
+    if share_class_note:
+        notes.append(share_class_note)
     if is_adr and currency_note is None:
         notes.append(
             "depositary receipt: the filing counts ordinary shares while the "

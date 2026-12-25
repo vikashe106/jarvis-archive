@@ -25,6 +25,11 @@ EXPECTED = {
     "paper_review": (7 * 24 * 60, False),
 }
 
+#: Jobs of the Webull paper book, RETIRED by the operator on 2026-12-10 (their
+#: scheduled tasks are disabled). Still listed, never judged overdue: a job that
+#: is off on purpose is not a failure. Remove a name here if it is revived.
+RETIRED = frozenset({"paper_trade", "paper_trade_ai", "paper_snapshot", "paper_review"})
+
 
 def _dir() -> Path:
     return data_root() / "paper" / "heartbeats"
@@ -47,9 +52,11 @@ def beat(job: str, ok: bool = True, note: str = "") -> None:
     }), encoding="utf-8")
 
 
-def status(now: dt.datetime | None = None, market_open: bool = True) -> list[dict]:
+def status(now: dt.datetime | None = None, market_open: bool = True,
+           retired: frozenset[str] = RETIRED) -> list[dict]:
     """Every expected job with its age and whether it is overdue (3x its
-    interval; market-hours jobs are only judged while the market is open)."""
+    interval; market-hours jobs are only judged while the market is open;
+    retired jobs are never judged)."""
     now = now or dt.datetime.now(dt.UTC)
     out = []
     for job, (minutes, market_only) in EXPECTED.items():
@@ -57,7 +64,7 @@ def status(now: dt.datetime | None = None, market_open: bool = True) -> list[dic
         rec = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         at = dt.datetime.fromisoformat(rec["at"]) if rec.get("at") else None
         age = (now - at).total_seconds() / 60 if at else None
-        judged = market_open or not market_only
+        judged = (market_open or not market_only) and job not in retired
         if judged and market_only:
             # Grace after the open: the first run of the day is due one
             # interval after 09:30, and the last beat is from the prior session.
@@ -74,5 +81,6 @@ def status(now: dt.datetime | None = None, market_open: bool = True) -> list[dic
         out.append({"job": job, "last": rec.get("at"), "age_min": None if age is None else round(age, 1),
                     "ok": rec.get("ok"), "commit": rec.get("commit"), "code": rec.get("code"),
                     "note": rec.get("note", ""), "overdue": bool(overdue),
-                    "failing": rec.get("ok") is False})
+                    "failing": rec.get("ok") is False and job not in retired,
+                    "retired": job in retired})
     return out

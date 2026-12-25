@@ -469,6 +469,11 @@ class RiskManager:
                 ["portfolio state is not reconciled with the broker"], consulted
             )
 
+        if portfolio.unpriced_positions:
+            return self._reject(
+                ["missing position marks: " + ", ".join(portfolio.unpriced_positions)], consulted
+            )
+
         # --- 5. Data freshness ------------------------------------------
         consulted.append("freshness")
         quote_age = quote.provenance.age(now).total_seconds()
@@ -1024,9 +1029,7 @@ class RiskManager:
         if sellable <= ZERO:
             return self._reject(
                 [
-                    f"{signal.symbol}: all {position.quantity} shares are held "
-                    f"by existing orders ({position.shares_held_for_sells} held "
-                    "for sells); cancel the resting order before re-exiting"
+                    f"{signal.symbol}: no sellable shares after broker holds"
                 ],
                 consulted,
             )

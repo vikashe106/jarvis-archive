@@ -268,6 +268,14 @@ class DecisionAssuranceReviewer:
             for event in events:
                 if event.event_id not in signal.catalyst_event_ids:
                     continue
+                if (signal.symbol not in event.tickers
+                        or not event.published_at <= event.ingested_at <= review.reviewed_at
+                        or event.provenance.retrieval_time > review.reviewed_at
+                        or not event.sources
+                        or any(src.seen_at > review.reviewed_at or (src.published_at and src.published_at > src.seen_at)
+                               for src in event.sources)):
+                    review.add("evidence", Severity.CRITICAL, "catalyst identity, source or timing mismatch")
+                    score -= 0.5
                 if not event.may_increase_exposure():
                     review.contradictions.append(
                         f"catalyst {event.headline[:60]!r} is "

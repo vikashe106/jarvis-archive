@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import math
 import random
 import re
@@ -51,7 +52,17 @@ from jarvis.core.clock import (
     to_et,
     trading_days_between,
 )
-from jarvis.core.enums import RegimeLabel, SignalDirection
+from jarvis.core.enums import (
+    DataType,
+    Provider,
+    RegimeLabel,
+    Severity,
+    SignalDirection,
+    VerificationLevel,
+)
+from jarvis.core.events import EventSource, MarketEvent
+from jarvis.core.market import Quote
+from jarvis.core.provenance import Provenance
 from jarvis.core.signals import ExitPlan, TradeProposal, TradeSignal
 
 __all__ = [
@@ -64,7 +75,9 @@ __all__ = [
     "build_entry_proposal",
     "control_slot",
     "due_for_entry",
+    "entry_feasibility",
     "entry_window_closed",
+    "evidence_for_review",
     "fix_levels",
     "intake",
     "is_active",
@@ -72,6 +85,7 @@ __all__ = [
     "settle",
     "signal_session",
     "time_stop",
+    "timely_trade",
 ]
 
 STRATEGY_VERSION = "1"
@@ -127,6 +141,11 @@ class CatalystPolicy:
     assumed_conviction: float = 0.75
     collar: float = 0.002
     sizing: SizingPolicy = field(default_factory=SizingPolicy)
+
+    @property
+    def assumed_edge_bps(self) -> Decimal:
+        annual = self.sizing.assumed_edge(self.assumed_conviction)
+        return Decimal(str(round(annual * self.holding_sessions / 252 * 10_000, 2)))
 
     @property
     def exits(self) -> ExitPolicy:
@@ -206,8 +225,58 @@ def is_active(signal: dict) -> bool:
     return any(signal["status"].get(s, "").split(":")[0] in ACTIVE_STATES for s in SLEEVES)
 
 
+def _evidence_hash(row: dict) -> str:
+    return hashlib.sha256(json.dumps(row, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def evidence_for_review(signal: dict, events: Iterable[dict], now: dt.datetime) -> list[MarketEvent]:
+    """Bind a cited row to exactly what was recorded at intake. Never upgrade headlines."""
+    from jarvis.research.context import Event
+
+    rows = [r for r in events if isinstance(r, dict) and r.get("id") == signal["signal_id"]]
+    if len(rows) != 1 or _evidence_hash(rows[0]) != signal.get("evidence_hash"):
+        return []
+    row = rows[0]
+    try:
+        event = Event(**{k: v for k, v in row.items() if k != "id"})
+        published, seen = _parse(event.time), _parse(event.first_seen)
+        if (not published or not seen or not published <= seen <= now
+                or published != _parse(signal["published"]) or seen != _parse(signal["first_seen"])
+                or event.id != signal["signal_id"] or event.symbol != signal["symbol"]
+                or event.kind != signal["kind"] or event.materiality != signal["materiality"]
+                or event.title[:200] != signal["title"] or event.url != signal["url"]
+                or event.direction != "positive" or not event.source.strip()):
+            return []
+        provider = Provider.INTERNAL
+        verification = VerificationLevel.UNVERIFIED
+        kind = DataType.NEWS
+        if event.kind.startswith("filing:"):
+            kind = DataType.FILING
+            accession = re.fullmatch(r"SEC EDGAR (\d{10}-\d{2}-\d{6})", event.source)
+            if accession and re.fullmatch(
+                r"https://www\.sec\.gov/Archives/edgar/data/\d+/" + accession[1].replace("-", "") + "/",
+                event.url,
+            ):
+                provider = Provider.SEC_EDGAR
+                if event.confirmed is True:
+                    verification = VerificationLevel.PRIMARY_CONFIRMED
+        elif event.kind == "earnings:surprise":
+            kind = DataType.EARNINGS
+        return [MarketEvent(
+            event_id=event.id, headline=event.title, published_at=published, ingested_at=seen,
+            tickers=(event.symbol,), severity=Severity(event.materiality), verification=verification,
+            provenance=Provenance(provider=provider, data_type=kind, symbol=event.symbol,
+                                  event_time=published, publication_time=published, retrieval_time=seen),
+            sources=(EventSource(provider=provider, source_name=event.source, url=event.url,
+                                 published_at=published, seen_at=seen),),
+        )]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return []
+
+
 def intake(events: Iterable[dict], known: dict[str, dict], *, start: dt.datetime,
-           policy: CatalystPolicy, universe: set[str] | None = None) -> tuple[list[dict], list[dict]]:
+           policy: CatalystPolicy, universe: set[str] | None = None,
+           as_of: dt.datetime | None = None) -> tuple[list[dict], list[dict]]:
     """New signals from catalyst events, plus the qualifying events suppressed.
 
     An event qualifies if its materiality and direction match the policy, it
@@ -219,9 +288,11 @@ def intake(events: Iterable[dict], known: dict[str, dict], *, start: dt.datetime
     active_symbols = {s["symbol"] for s in known.values() if is_active(s)}
     fresh: list[dict] = []
     suppressed: list[dict] = []
-    rows = []
+    rows = {}
+    conflicts = set()
     for ev in events:
-        if not isinstance(ev, dict) or not ev.get("id") or ev["id"] in known:
+        if (not isinstance(ev, dict) or not isinstance(ev.get("id"), str)
+                or not ev["id"] or ev["id"] in known):
             continue
         if str(ev.get("materiality")) not in policy.materialities:
             continue
@@ -229,19 +300,27 @@ def intake(events: Iterable[dict], known: dict[str, dict], *, start: dt.datetime
             continue
         seen = _parse(ev.get("first_seen"))
         symbol = str(ev.get("symbol") or "").upper()
-        if seen is None or seen < start or not _SYMBOL.match(symbol):
+        if seen is None or seen < start or (as_of is not None and seen > as_of) or not _SYMBOL.match(symbol):
             continue
         if universe is not None and symbol not in universe:
             continue  # only names that passed the liquid-universe screen are tradable
-        rows.append((seen, symbol, ev))
-    for seen, symbol, ev in sorted(rows, key=lambda r: (r[0], r[2]["id"])):
+        # Quarantine both versions without interrupting other signals or exit checks.
+        if rows.setdefault(ev["id"], (seen, symbol, ev))[2] != ev:
+            conflicts.add(ev["id"])
+    for seen, symbol, ev in sorted(rows.values(), key=lambda r: (r[0], r[2]["id"])):
         published = _parse(ev.get("time"))
         base = {"signal_id": ev["id"], "symbol": symbol, "kind": ev.get("kind"),
                 "materiality": ev.get("materiality"), "first_seen": seen.isoformat(),
                 "published": published.isoformat() if published else None,
                 "title": str(ev.get("title") or "")[:200], "url": ev.get("url") or ""}
+        if ev["id"] in conflicts:
+            suppressed.append({**base, "reason": "conflicting catalyst identity"})
+            continue
         if published is None:
             suppressed.append({**base, "reason": "no publication time, so its lag is unknown"})
+            continue
+        if published > seen:
+            suppressed.append({**base, "reason": "publication after first sighting"})
             continue
         if seen - published > policy.max_alert_lag:
             suppressed.append({**base, "reason": f"first seen {seen - published} after publication"})
@@ -252,6 +331,7 @@ def intake(events: Iterable[dict], known: dict[str, dict], *, start: dt.datetime
         session = signal_session(seen, policy)
         fresh.append({
             **base,
+            "evidence_hash": _evidence_hash(ev),
             "alert_session": session.isoformat(),
             "control_slot": control_slot(ev["id"], session, policy).isoformat(),
             "time_stop": time_stop(session, policy).isoformat(),
@@ -272,14 +352,31 @@ def bars_missing(last_bar: dt.date, today: dt.date) -> int:
 
 
 def bars_fresh(last_bar: dt.date | None, today: dt.date, policy: CatalystPolicy) -> bool:
-    return last_bar is not None and bars_missing(last_bar, today) <= policy.max_bar_age_sessions
+    return (last_bar is not None and last_bar < today and is_trading_day(last_bar)
+            and bars_missing(last_bar, today) <= policy.max_bar_age_sessions)
+
+
+def timely_trade(quote: Quote | None, symbol: str, now: dt.datetime) -> bool:
+    """Verify the dated trade separately from the quote envelope."""
+    if (quote is None or quote.symbol != symbol or quote.last_trade_price is None
+            or quote.last_trade_time is None or quote.last_trade_price != quote.effective_price
+            or quote.last_trade_price <= 0):
+        return False
+    provenance = quote.provenance
+    rule = provenance.policy()
+    return rule is not None and all(
+        dt.timedelta(0) <= now - stamp <= rule.max_age
+        for stamp in (quote.last_trade_time, provenance.event_time, provenance.retrieval_time)
+    )
 
 
 def fix_levels(signal: dict, price: Decimal, volatility: float | None, now: dt.datetime,
                policy: CatalystPolicy) -> dict | None:
     """The shared stop and target, from the live price at the first in-session
     cycle after the alert. None (and the signal unchanged) without volatility."""
-    if volatility is None or not volatility > 0 or price <= 0:
+    if (signal.get("levels") or not due_for_entry(signal, "alert", now, policy)
+            or volatility is None or not math.isfinite(volatility) or volatility <= 0
+            or not price.is_finite() or price <= 0):
         return None
     levels = plan_exit(signal["symbol"], entry=float(price), volatility=volatility,
                        policy=policy.exits)
@@ -336,9 +433,9 @@ def settle(signal: dict, sleeve: str, *, held: bool, pending_buy: bool,
         elif not pending_buy:
             closes = _window(signal, sleeve, policy)[1]
             new = "PENDING" if now <= closes else "SKIPPED: entry order did not fill"
-    elif state == "HELD" and not held:
+    elif state == "HELD" and not held and not pending_buy:
         new = "CLOSED"
-    elif state == "PENDING" and now > _window(signal, sleeve, policy)[1]:
+    elif state == "PENDING" and not pending_buy and now > _window(signal, sleeve, policy)[1]:
         new = "SKIPPED: entry window passed"
     if new is None or new == state:
         return None
@@ -375,6 +472,9 @@ def count_sources(events: Iterable[dict], signal: dict, *, until: dt.datetime,
         if str(ev.get("materiality")) not in policy.materialities or str(ev.get("direction")) != policy.direction:
             continue
         at = _parse(ev.get("first_seen"))
+        published = _parse(ev.get("time"))
+        if not at or not published or not dt.timedelta(0) <= at - published <= policy.max_alert_lag:
+            continue
         source = str(ev.get("source") or "").strip()
         if at is not None and source and first - dt.timedelta(hours=24) <= at <= until:
             seen_sources.add(source.lower())
@@ -434,6 +534,42 @@ def size_signal(signal: dict, *, apex_score: float | None, base_equity: Decimal,
     return levels
 
 
+def entry_feasibility(policy: CatalystPolicy, hard_policy: Any, risk_state: Any = None,
+                      now: dt.datetime | None = None) -> list[str]:
+    """Reasons NO entry can pass the RiskManager under this run's policies.
+
+    Empty means an entry is possible in principle; it never means one will
+    pass. Checks only what holds for every signal and every quote:
+
+      - the assumed gross edge against the net minimum. Round-trip costs are
+        never negative, so a zero-spread quote is the best case (audit A15).
+        Pass the hard policy the runner actually loaded: a paper-only overlay
+        that lowers the minimum (operator file) is then reflected here;
+      - a manual halt or active breaker in the shared risk state (audit A03).
+
+    Reporting only. The RiskManager still decides each entry; nothing here can
+    approve one, and nothing reads this to loosen a limit.
+    """
+    reasons: list[str] = []
+    minimum = Decimal(str(hard_policy.per_trade.min_expected_edge_bps))
+    gross = policy.assumed_edge_bps
+    if gross < minimum:
+        reasons.append(
+            f"assumed gross edge {gross} bps is below the required net {minimum} bps even at "
+            "zero cost, so the RiskManager refuses every entry"
+        )
+    if risk_state is not None:
+        at = now or dt.datetime.now(dt.UTC)
+        try:
+            if risk_state.manual_halt:
+                reasons.append("manual halt active in the shared risk state")
+            for trip in risk_state.active_trips(at):
+                reasons.append(f"active breaker {trip.reason.value} since {trip.tripped_at.isoformat()}")
+        except (AttributeError, TypeError, ValueError):
+            reasons.append("shared risk state unreadable; entry eligibility unknown")
+    return reasons
+
+
 def build_entry_proposal(signal: dict, sleeve: str, *, price: Decimal, regime: RegimeLabel,
                          now: dt.datetime, policy: CatalystPolicy) -> tuple[TradeProposal | None, str]:
     """A gate-ready entry proposal at the SHARED levels, or (None, why)."""
@@ -450,8 +586,7 @@ def build_entry_proposal(signal: dict, sleeve: str, *, price: Decimal, regime: R
         time_stop=_parse(signal["time_stop"]),
         invalidation_note="shared stop, target and time stop of the paired timing experiment",
     )
-    annual = policy.sizing.assumed_edge(policy.assumed_conviction)
-    edge = Decimal(str(round(annual * policy.holding_sessions / 252 * 10_000, 2)))
+    edge = policy.assumed_edge_bps
     signal_obj = TradeSignal(
         strategy_id=STRATEGY_IDS[sleeve],
         strategy_version=STRATEGY_VERSION,

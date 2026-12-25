@@ -22,3 +22,33 @@ def test_never_spends_more_than_the_account() -> None:
 def test_position_cap_applies_at_real_size() -> None:
     out = scale([{"symbol": "A", "value": 300000, "price": 10}], paper_nav=1_000_000, nav=1000)
     assert out["positions"][0]["real_weight"] <= 0.15
+
+
+def test_latest_account_observation_never_resurrects_a_prior_value(tmp_path, monkeypatch):
+    import datetime as dt
+    import json
+
+    from jarvis.apex import feasibility
+
+    now = dt.datetime(2026, 12, 14, 21, 15, tzinfo=dt.UTC)
+    monkeypatch.setattr(feasibility, "utc_now", lambda: now)
+    path = tmp_path / "history.jsonl"
+
+    def row(value, stamp=now):
+        return json.dumps({"ts": stamp.isoformat(), "accounts": {feasibility.IN_SCOPE_ACCOUNT: value}})
+
+    for last, expected in [(row(0), 0), (row(175.1), 175.1), (row(-1), None), ("{}", None),
+                           ("{", None), (row(2000, now - dt.timedelta(days=7)), None),
+                           (row(100, now + dt.timedelta(minutes=1)), None)]:
+        path.write_text(row(175.1) + "\n" + last + "\n", encoding="utf-8")
+        assert feasibility.real_nav(path) == expected
+
+
+def test_missing_quotes_and_subminimum_sizes_stay_in_denominator():
+    holdings = [{"symbol": "SMALL", "price": 10, "value": 10},
+                {"symbol": "MISSING", "price": None, "value": 100}]
+    for nav in (0, 1000):
+        result = scale(holdings, 1000, nav)
+        assert result["total"] == 2 and result["feasible"] == 0
+        assert result["weight_kept"] is None
+        assert set(result["infeasible"]) == {"SMALL", "MISSING"}

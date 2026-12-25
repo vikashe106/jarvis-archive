@@ -225,6 +225,7 @@ def deflated_sharpe_ratio(
     n_trials: int,
     *,
     periods_per_year: int = 252,
+    effective_n: float | None = None,
 ) -> float | None:
     """Probability the observed Sharpe reflects skill rather than selection.
 
@@ -234,8 +235,22 @@ def deflated_sharpe_ratio(
 
     Returns a probability in [0, 1]. Below about 0.95 the result is not
     distinguishable from the best of N random tries.
+
+    The sample length is the EFFECTIVE count, not the row count (audit A96):
+    overlapping horizon returns or a repeated outcome add rows without adding
+    independent evidence, and with the raw count, copying each outcome twenty
+    times moved this probability from 0.21 to 0.9999. Pass `effective_n` when
+    the dependence is known by construction; otherwise it is estimated from
+    the series' own autocorrelation.
     """
-    n = len(returns)
+    from jarvis.statistics.significance import effective_sample_size
+
+    rows = len(returns)
+    if rows < 20:
+        return None
+    n = float(effective_n) if effective_n is not None else effective_sample_size(
+        np.asarray(returns, dtype="float64"))
+    n = min(n, float(rows))
     if n < 20:
         return None
 

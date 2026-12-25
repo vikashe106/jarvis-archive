@@ -3,7 +3,7 @@
 import datetime as dt
 import json
 
-from jarvis.apex.cashflows import detect, external_between, load
+from jarvis.apex.cashflows import detect, external_between, load, new_accounts
 
 T0, T1 = "2026-09-25T14:00:00+00:00", "2026-09-25T14:05:00+00:00"
 HELD = {"pos": {"WB": [100, 6.5], "S": [8, 24.0]}}
@@ -47,3 +47,19 @@ def test_override_reclassifies_and_duplicate_import_changes_nothing(tmp_path) ->
     (tmp_path / "flows_overrides.json").write_text(json.dumps({f["id"]: "income"}), encoding="utf-8")
     loaded = load(tmp_path)
     assert loaded[0]["kind"] == "income" and not loaded[0]["external"]
+
+
+def test_an_account_joining_the_tracker_is_not_a_gain() -> None:
+    """Un-hiding a $3,000 account must not read as +$3,000 (or +15,000,000%) today."""
+    prev = {"RH ****0002": {"cash": 0.02, "pos": {}}}
+    values = {"RH ****0002": 0.02, "RH ****0001": 3000.0, "RH ****0003": 0.0}
+    flows = new_accounts(prev, values, T1)
+    assert [(f["account"], f["kind"], f["amount"]) for f in flows] == [("RH ****0001", "tracking_start", 3000.0)]
+    total0, total1 = 0.02, 0.02 + 3000.0
+    assert round((total1 - total0) - sum(f["amount"] for f in flows), 2) == 0
+    assert new_accounts({"RH ****0001": {}}, {"RH ****0001": 3000.0}, T1) == []
+
+
+def test_tracking_start_is_external(tmp_path) -> None:
+    (tmp_path / "flows.jsonl").write_text(json.dumps(new_accounts({}, {"A": 500.0}, T1)[0]) + "\n", encoding="utf-8")
+    assert load(tmp_path)[0]["external"] is True

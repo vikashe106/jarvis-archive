@@ -205,23 +205,3 @@ during.
    ```
 
    The experiment's clock starts at the first `--execute` run.
-
-## Paper-only edge minimum (added 2026-12-15)
-
-The first execute day (2026-12-14) produced 30 signals and no orders. The
-drawdown breaker refused them first, but the RiskManager would have refused
-every one anyway: the experiment assumes about 11.9 bps of gross edge per
-trade (`CatalystPolicy.assumed_edge_bps`), and the hard policy requires 15 bps
-net of round-trip costs. The design could not trade as registered.
-
-The fix keeps the RiskManager's veto intact (invariant 6) and leaves the
-loosening to the operator (invariant 7). `load_paper_policy()` in
-`jarvis/risk/policy.py` reads `config/risk_policy_paper.yaml`, a file only the
-operator writes, and lets it change one field, `per_trade.min_expected_edge_bps`.
-Every other limit, breaker and stop rule comes from `config/risk_policy.yaml`.
-Only this runner calls it, and `tests/safety/test_paper_policy.py` keeps it so.
-Copy `config/risk_policy_paper.example.yaml` to start.
-
-With the minimum lowered, paper fills measure entry timing only. They are not
-evidence that the trades clear costs, and the registered success criteria are
-unchanged. Fills before this date: none.

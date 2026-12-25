@@ -107,7 +107,7 @@ def take_snapshot(args, sleeve: str = "apex") -> dict:
     from jarvis.apex.feasibility import real_nav, scale
 
     nav = real_nav()
-    feas = scale(positions, float(portfolio.total_value), nav) if nav else None
+    feas = scale(positions, float(portfolio.total_value), nav) if nav is not None else None
     return {
         "feasibility": {k: feas[k] for k in ("nav", "feasible", "total", "infeasible", "weight_kept")}
         if feas else None,
@@ -139,6 +139,9 @@ def load_history(root: Path) -> list[dict]:
 def build_scorecard(root: Path, history: list[dict]):
     """Score closed paper trades from the append-only ledger, with SPY over
     each trade's own window taken from the snapshot history."""
+    if root.name in {"alert", "control"}:
+        # The timing runner's trade log records submissions, including unfilled limits.
+        return None, []
     from jarvis.apex.scorecard import pair_trades, score
 
     path = root / "trades.jsonl"

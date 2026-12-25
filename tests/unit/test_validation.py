@@ -276,3 +276,20 @@ def test_mostly_negative_walk_forward_windows_fail() -> None:
         walk_forward_windows=10, walk_forward_positive=3,
     )
     assert report.passes is False
+
+
+def test_deflated_sharpe_does_not_count_repeated_outcomes_as_evidence():
+    """Audit A96: copying each outcome twenty times must not manufacture skill."""
+    base = np.array([-0.02, 0.03] * 20)
+    repeated = np.repeat(base, 20)
+
+    def sharpe(x):
+        return x.mean() / x.std(ddof=1) * np.sqrt(252)
+
+    original = deflated_sharpe_ratio(sharpe(base), pd.Series(base), 27)
+    copied = deflated_sharpe_ratio(sharpe(repeated), pd.Series(repeated), 27)
+    assert original < 0.5
+    assert copied < 0.95  # the raw row count gave 0.9999
+    # Known dependence can be stated directly: 40 independent outcomes.
+    assert deflated_sharpe_ratio(sharpe(repeated), pd.Series(repeated), 27, effective_n=40) == pytest.approx(
+        original, abs=0.02)

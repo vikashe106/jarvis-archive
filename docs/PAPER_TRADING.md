@@ -2,8 +2,9 @@
 
 > **RETIRED (operator, 2026-12-10).** Webull is retired; the Mac README dates it
 > 2026-11-29. This document describes the Webull sandbox paper book as it ran and is
-> kept as history. Do not re-authorize Webull or build on this. Scheduled jobs for it
-> may still be present on the desktop: see `docs/SYSTEM_MAP.md`, section 7.
+> kept as history. Do not re-authorize Webull or build on this. Its scheduled jobs
+> are all Disabled (checked 2026-12-13): see `docs/SYSTEM_MAP.md`, section 7. The current paper
+> experiment is Alpaca: `docs/PAPER_TIMING_EXPERIMENT.md`.
 
 Branch `webull-paper-trading`, started 2026-09-23. Operator's choices: their own
 Webull paper account, the APEX top-N shortlist, fully automatic.
@@ -65,7 +66,7 @@ trade cap), not the 9.5% equal weight. NMM, GSL, XYF refused on quote freshness
 
 ## Web app (http://127.0.0.1:8765)
 
-Task "JARVIS paper live" starts `scripts/paper_live.py` at logon. Tabs: Paper
+The web app is `scripts/paper_live.py`. The Windows task "JARVIS paper live" is Disabled (checked 2026-12-13). Tabs: Paper
 book, Real money (Robinhood live via MCP read-only; Fidelity from the Positions
 CSV in Downloads), Market (APEX top 25, regime, SPY 200-day filter), News
 (Finnhub), Backtest (templates, every run logged to

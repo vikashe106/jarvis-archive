@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 from contextlib import closing
+from decimal import Decimal
 from pathlib import Path
 
 from jarvis.core.clock import utc_now
@@ -59,6 +61,53 @@ class EntryStore:
                     for wire_ref, body in db.execute(
                         "SELECT wire_ref,body FROM entries WHERE account=? AND state='PENDING'",
                         (account,))]
+
+    def resolve(self, account: str, lookup, now: dt.datetime, grace: dt.timedelta) -> int:
+        """Settle PENDING rows from the broker's record of our client order id.
+
+        The production caller for a crash or timeout between reservation and
+        acknowledgement. `lookup(wire_ref)` returns the broker's order in the
+        paper runner's leg shape, None when the broker has no such order, and
+        raises when the broker cannot be read.
+
+          - order found and matching the reservation -> ACK: it exists, and from
+            here the broker's order list and the order ledger account for it;
+          - order found but different -> stays PENDING (never guessed);
+          - no order, reserved more than `grace` ago -> NOT_FOUND;
+          - no order inside the grace period, or a read error -> stays PENDING.
+
+        Returns the number of rows still PENDING, which block new entries.
+        """
+        with closing(self._connect()) as db:
+            rows = list(db.execute(
+                "SELECT ref,wire_ref,at,body FROM entries WHERE account=? AND state='PENDING'", (account,)))
+        for ref, wire_ref, at, body in rows:
+            intent = OrderIntent.model_validate_json(body)
+            try:
+                leg = lookup(wire_ref)
+            except Exception:
+                continue
+            if leg is None:
+                if now - dt.datetime.fromisoformat(at) > grace:
+                    self._settle(account, ref, "NOT_FOUND")
+                continue
+            try:
+                same = (str(leg.get("client_order_id") or "") == wire_ref
+                        and str(leg.get("symbol") or "").upper() == intent.symbol.upper()
+                        and str(leg.get("side") or "").upper() == intent.side.value.upper()
+                        and Decimal(str(leg.get("total_quantity"))) == intent.quantity
+                        and (intent.limit_price is None or leg.get("limit_price") is None
+                             or Decimal(str(leg.get("limit_price"))) == intent.limit_price))
+            except (ArithmeticError, TypeError, ValueError):
+                same = False
+            if same:
+                self._settle(account, ref, "ACK")
+        return len(self.pending(account))
+
+    def _settle(self, account: str, ref: str, state: str) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE entries SET state=? WHERE account=? AND ref=? AND state='PENDING'",
+                       (state, account, ref))
 
     def reconcile(self, account: str, order: BrokerOrder) -> None:
         """Resolve only broker-confirmed terminal orders. Re-reading is idempotent."""
