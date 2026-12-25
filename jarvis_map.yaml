@@ -227,8 +227,9 @@ wings:
       - scripts/evaluate_universe_now.py
       - scripts/rank_and_backtest_top_names.py
       - scripts/rank_by_value_quality.py
+      - scripts/walkforward_value_screen.py
     open:
-      - "Value screen (CURRENT_TASK.md) has not been walked forward or placebo-tested."
+      - "Value screen walk-forward + placebo is pre-registered (H-9b65205b89) and built (scripts/walkforward_value_screen.py); the first full run was started 2026-12-13 and records its own verdict. Read data/value_screen_walkforward.log, then record the result in research_ledger.jsonl."
 
   # ----------------------------------------------------------------- evaluate
   - id: stock-evaluation
@@ -263,9 +264,6 @@ wings:
       - jarvis/research/fx.py
       - jarvis/apex/filers.py
       - jarvis/apex/sharecount.py
-      # Generates .claude/skills/fsi-* (Anthropic's financial-services report
-      # workflows: earnings preview, comps, DCF, thesis tracker, ...).
-      - scripts/install_fsi_skills.py
 
   # ------------------------------------------------------------------ propose
   - id: trade-proposal
@@ -617,7 +615,7 @@ wings:
       - scripts/web/**
     docs: [docs/WEB_APP.md, docs/CHAT_ACCESS.md]
     open:
-      - "Add a Map view that renders this file (build step 2)."
+      - "The 'JARVIS paper live' task that starts this server at logon is Disabled (checked 2026-12-13), so the app, Map page included, only runs when started by hand."
 
   - id: platform-core
     name: Core, config, scheduler and sync
@@ -691,8 +689,6 @@ wings:
       - scripts/run_paper_apex.py
       - scripts/paper_snapshot.py
       - scripts/paper_review.py
-    open:
-      - "Windows scheduled tasks for the Webull paper book: confirm all are disabled (SYSTEM_MAP open item 1)."
 
   - id: webull
     name: Webull integration
