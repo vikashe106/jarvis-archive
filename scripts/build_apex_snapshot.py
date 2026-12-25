@@ -58,6 +58,8 @@ if str(REPO) not in sys.path:
 
 from jarvis.research.fundamental_features import FEATURE_NAMES, compute_features
 from jarvis.research.fundamental_universe import UniverseScreen, classify
+from jarvis.paths import data_root
+from jarvis.research.share_basis import split_events_from_frame
 from jarvis.research.fundamentals import (
     FundamentalsRepository,
     TickerMap,
@@ -66,7 +68,9 @@ from jarvis.research.fundamentals import (
 )
 from jarvis.storage.bars import BarRepository
 
-SECTORS_PATH = Path(__file__).resolve().parent.parent / "data/reference/sectors.json"
+# JARVIS_DATA_ROOT when set (a worktree run), else <repo>/data as before.
+DATA = data_root()
+SECTORS_PATH = DATA / "reference/sectors.json"
 
 
 def fund_symbols() -> set[str]:
@@ -88,7 +92,7 @@ def fund_symbols() -> set[str]:
 
 
 # REPO is defined above, next to the sys.path insert that needs it.
-DEFAULT_OUT = REPO / "data/panels/apex_snapshot.parquet"
+DEFAULT_OUT = DATA / "panels/apex_snapshot.parquet"
 MIN_PRICE = 3.0
 
 # Commodity pools and currency trusts, excluded by what the filer IS.
@@ -242,7 +246,7 @@ def build(
     # `primary_ticker_map`: first-wins priced Deutsche Bank off an illiquid OTC
     # line and scored a JPMorgan ETN with JPMorgan's financials.
     volumes: dict[str, float] = {}
-    universe_dir = REPO / "data/reference/liquid_universe"
+    universe_dir = DATA / "reference/liquid_universe"
     snapshots = sorted(universe_dir.glob("*.parquet")) if universe_dir.exists() else []
     if snapshots:
         screened = pd.read_parquet(snapshots[-1])
@@ -371,12 +375,16 @@ def build(
         # conversion and each fact converts at its own filing date. A USD filer
         # takes the identity path and is bit-for-bit unchanged.
         currency = reporting_currency(company)
+        # The price is the last adjusted close, so its basis is the last bar;
+        # a split since the latest filing must reach the share count too.
         features = compute_features(
             company,
             as_of,
             price=price,
             reporting_currency=currency,
             fx=fx_table,
+            split_events=split_events_from_frame(frame),
+            price_basis=max(as_of, pd.Timestamp(frame["date"].iloc[-1]).date()),
         )
         if currency and currency.lower() != "usd":
             converted += 1
@@ -431,9 +439,9 @@ def main() -> int:
     checkpoint = out.with_suffix(".checkpoint.parquet")
 
     snapshot = build(
-        FundamentalsRepository(REPO / "data/fundamentals"),
-        BarRepository(REPO / "data/historical"),
-        TickerMap.load(REPO / "data/reference/sec_tickers.json"),
+        FundamentalsRepository(DATA / "fundamentals"),
+        BarRepository(DATA / "historical"),
+        TickerMap.load(DATA / "reference/sec_tickers.json"),
         as_of,
         checkpoint_path=checkpoint,
     )

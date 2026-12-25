@@ -65,6 +65,7 @@ import pandas as pd
 
 from jarvis.research.fundamental_features import compute_features
 from jarvis.research.fundamental_universe import FilerClass, UniverseScreen, classify
+from jarvis.research.share_basis import split_events_from_frame
 from jarvis.research.fundamentals import (
     FundamentalsRepository,
     TickerMap,
@@ -130,10 +131,12 @@ def price_facts(symbol: str, as_of: dt.date, sessions: int = 252) -> dict | None
     adj = total_return_adjust(df)
     adj.index = pd.to_datetime(df["date"]).to_numpy()
     close = float(df["close"].iloc[-1])
+    splits = split_events_from_frame(df)
     sma200 = float(adj.rolling(200).mean().iloc[-1])
     rets = adj.pct_change().dropna().iloc[-sessions:]
     return {
         "close": close,
+        "splits": splits,
         "last_bar": pd.to_datetime(df["date"].iloc[-1]).date(),
         "above_200d": float(adj.iloc[-1] / sma200 - 1.0) if sma200 > 0 else np.nan,
         "ret_12m": float(adj.iloc[-1] / adj.iloc[-min(len(adj), 252)] - 1.0),
@@ -196,7 +199,7 @@ def main() -> int:
         if pf is None or pf["last_bar"] != as_of:
             reject("stale or short bars")
             continue
-        feats = compute_features(company, as_of, price=pf["close"])
+        feats = compute_features(company, as_of, price=pf["close"], split_events=pf["splits"])
         d = {f: getattr(feats, f, None) for f in (*VALUE, *QUALITY, *GROWTH)}
         if d["earnings_yield"] is None or d["operating_cash_flow_yield"] is None:
             reject("no valuation (shares outstanding missing)")

@@ -32,7 +32,7 @@ GET `/api/state` paper book · `/api/real` real accounts · `/api/market` APEX,
 regime, movers, earnings, data usage · `/api/macro` FRED · `/api/sectors` ·
 `/api/news` holdings news · `/api/news/market` market-wide news ·
 `/api/bars?symbol=&range=1D|5D|1M|6M|1Y|5Y` · `/api/quotes?symbols=` ·
-`/api/symbol?symbol=` · `/api/research` · `/api/map` (every wing, from `jarvis_map.yaml`) · `/api/controls` · `/api/job/<id>` ·
+`/api/symbol?symbol=` · `/api/research` · `/api/controls` · `/api/job/<id>` ·
 `/api/chats`, `/api/chats/<id>`.
 POST `/api/chat` (SSE stream) · `/api/backtest` · `/api/screen` ·
 `/api/action` · `/api/chats/delete`.

@@ -47,6 +47,8 @@ import datetime as dt
 import json
 from dataclasses import dataclass
 from pathlib import Path
+
+from jarvis.paths import data_root
 from typing import Iterable
 
 __all__ = [
@@ -58,7 +60,7 @@ __all__ = [
     "to_usd",
 ]
 
-CACHE_PATH = Path(__file__).resolve().parents[2] / "data/reference/fx_rates.json"
+CACHE_PATH = data_root() / "reference/fx_rates.json"
 
 #: Most days a rate may be carried forward before it is treated as unknown.
 #:

@@ -72,7 +72,8 @@ def run_valuation(
             bench = layer.closes("SPY")
             beta = (dcf.weekly_beta(priced.series, bench.series) if bench.known
                     else dcf.Sourced(None, f"UNKNOWN: SPY {bench.source}"))
-        return dcf.inputs_from_filings(sym, company, price), beta, ""
+        return dcf.inputs_from_filings(sym, company, price, split_events=layer.split_events(sym),
+                                       price_date=priced.last_date), beta, ""
 
     inp, beta, problem = inputs_for(symbol, need_beta=True)
     if inp is None:

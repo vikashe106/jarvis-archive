@@ -114,7 +114,8 @@ def deep_score(symbols: Iterable[str], screen: pd.DataFrame, layer: Any, *, sect
         company = layer.company(n)
         if company is None:
             continue
-        inp = dcf.inputs_from_filings(n, company, dcf.Sourced(p.last, p.source))
+        inp = dcf.inputs_from_filings(n, company, dcf.Sourced(p.last, p.source),
+                                      split_events=layer.split_events(n), price_date=p.last_date)
         if inp.currency != "USD":
             continue
         s = p.series

@@ -193,6 +193,12 @@ class DataLayer:
             return None
         return frame
 
+    def split_events(self, symbol: str) -> tuple:
+        """Split factors from the bar store, for putting share counts on the price basis."""
+        from jarvis.research.share_basis import events_for
+
+        return events_for(self.bars, symbol.upper())
+
     # -- filings ------------------------------------------------------------
 
     def cik(self, symbol: str) -> str | None:

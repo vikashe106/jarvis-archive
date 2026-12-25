@@ -320,6 +320,8 @@ def compute_features(
     *,
     reporting_currency: str | None = None,
     fx=None,
+    split_events=None,
+    price_basis: dt.date | None = None,
 ) -> FundamentalFeatures:
     """Every feature for one company on one date.
 
@@ -348,6 +350,13 @@ def compute_features(
 
     Omitting `fx` preserves the previous behaviour exactly, so every existing
     caller keeps computing what it computed before.
+
+    **`split_events` puts the filed share count on the price's split basis.**
+    A count filed before a split is in pre-split shares; a back-adjusted price
+    has divided out every split after its own date. Pass the bar store's split
+    events and, for a back-adjusted series, `price_basis` (its last bar date).
+    See `jarvis.research.share_basis`. Omitted, the count is used as filed, as
+    before -- which is wrong across any split, so new callers should pass them.
     """
     # TWO sets of figures, and the separation is load-bearing.
     #
@@ -383,6 +392,18 @@ def compute_features(
     if shares_outstanding is None:
         found = company.first_available("shares_outstanding", as_of)
         shares_outstanding = found.value if found is not None else None
+        if found is not None and split_events:
+            from jarvis.research.share_basis import shares_on_basis
+
+            shares_outstanding = shares_on_basis(
+                found.value,
+                concept=found.concept,
+                period_end=found.period_end,
+                filed=found.filed,
+                as_of=as_of,
+                events=split_events,
+                basis=price_basis,
+            ).value
     market_cap = (
         price * shares_outstanding
         if price is not None and shares_outstanding is not None

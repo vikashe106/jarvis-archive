@@ -176,7 +176,7 @@ async def run(args) -> int:
     from jarvis.providers.broker.earnings import load_calendar
     from jarvis.risk.breakers import RiskState
     from jarvis.risk.manager import RiskManager
-    from jarvis.risk.policy import load_paper_policy
+    from jarvis.risk.policy import RiskPolicy
 
     apex = _apex_runner()
     if args.env_file:
@@ -323,11 +323,7 @@ async def run(args) -> int:
                   f"from {levels['reference_price']}; conviction {levels['conviction']} "
                   f"{levels['conviction_parts']} -> {levels['shares']} shares in each sleeve")
 
-    # Paper only: the operator's overrides in config/risk_policy_paper.yaml,
-    # limited to PAPER_OVERRIDABLE. Live order paths load RiskPolicy directly.
-    hard_policy, overrides = load_paper_policy()
-    for name, value in overrides.items():
-        print(f"paper policy override: {name} = {value} (live keeps risk_policy.yaml)")
+    hard_policy = RiskPolicy.load()
     risk_state = RiskState.load_default()
     calendar = load_calendar()
     regime_symbols = ["SPY", "QQQ", "IWM", *DEFENSIVE, *CYCLICAL]

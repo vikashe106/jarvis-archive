@@ -70,7 +70,7 @@ function tickClock() {
 tickClock(); setInterval(tickClock, 15000);
 
 /* ------------------------------------------------------------ router */
-const VIEWS = ["overview", "markets", "news", "screener", "chats", "map", "real", "paper", "backtest", "research", "controls", "symbol"];
+const VIEWS = ["overview", "markets", "news", "screener", "chats", "real", "paper", "backtest", "research", "controls", "symbol"];
 let view = "overview", symbol = null;
 function go(v, sym) {
   if (!VIEWS.includes(v)) v = "overview";
@@ -509,92 +509,6 @@ async function loadResearch() {
   document.querySelectorAll("#rhyp tr[data-i]").forEach(tr => tr.onclick = () => { const x = $("rc" + tr.dataset.i); x.hidden = !x.hidden; });
   $("rled").innerHTML = r.ledger.map(e => `<tr><td class="mono small">${esc(e.time)}</td><td class="muted">${esc(e.type)}</td><td>${esc(e.verdict)}</td><td class="wrap">${esc(e.hypothesis)}</td></tr>`).join("");
 }
-/* ------------------------------------------------------------ map */
-/* Every wing of JARVIS from jarvis_map.yaml. Status is always written out, never
-   shown by colour alone. "Work on this" and "Create" open the chat with a prompt
-   scoped to one wing, so new work extends what exists. */
-let mapData = null, mapFilter = "all", mapSel = null;
-const MAP_STATUS = { active: "in use", gated: "gated", dormant: "dormant", retired: "retired" };
-const MAP_VERDICT = { tool: "tool", adopted: "adopted", partly_supported: "partly supported", in_test: "in test",
-  tested_failed: "tested: failed", measured: "measured", untested: "untested" };
-const MAP_SIDE = ["research", "platform"];
-async function loadMap() { mapData = await api("/api/map"); renderMap(); }
-function mapAttention(w) { return w.open.length > 0 || w.stale || w.status === "dormant"; }
-function mapVisible(w) {
-  const q = ($("mapq").value || "").trim().toLowerCase();
-  if (q && !(w.name + " " + w.id + " " + w.summary + " " + w.files.join(" ")).toLowerCase().includes(q)) return false;
-  if (mapFilter === "live") return w.status === "active" || w.status === "gated";
-  if (mapFilter === "attention") return mapAttention(w);
-  if (mapFilter === "retired") return w.status === "retired";
-  return true;
-}
-function wingCard(w) {
-  const flags = (w.open.length ? `<span class="wflag" title="${esc(w.open.join("\n"))}">● ${w.open.length} open</span>` : "") +
-    (w.stale ? `<span class="wflag" title="In use but untouched for over 30 days">◷ stale</span>` : "");
-  return `<button type="button" class="wing s-${esc(w.status)}${mapSel === w.id ? " sel" : ""}" data-w="${esc(w.id)}">
-    <span class="wname">${esc(w.name)}</span>
-    <span class="wtags"><span class="wst">${esc(MAP_STATUS[w.status] || w.status)}</span><span class="wv v-${esc(w.verdict)}">${esc(MAP_VERDICT[w.verdict] || w.verdict)}</span></span>
-    <span class="wmeta">${w.n_files} files · ${w.tests} tests · ${esc(w.last_touched || "—")}</span>${flags ? `<span class="wflags">${flags}</span>` : ""}</button>`;
-}
-function renderMap() {
-  const m = mapData; if (!m) return;
-  const W = m.wings, cnt = f => W.filter(f).length, open = W.reduce((a, w) => a + w.open.length, 0);
-  $("mapkpis").innerHTML = kpi("Wings", W.length, `${cnt(w => w.status === "active")} in use · ${cnt(w => w.status === "gated")} gated`) +
-    kpi("Dormant or retired", cnt(w => w.status === "dormant" || w.status === "retired"), "kept as history, not deleted") +
-    kpi("Open items", open, `across ${cnt(w => w.open.length)} wings`, open ? "" : "up") +
-    kpi("Signals adopted", cnt(w => w.verdict === "adopted"), `${cnt(w => w.verdict === "tested_failed")} tested and failed · ${cnt(w => w.verdict === "in_test")} in test`) +
-    kpi("Files outside any wing", m.unmapped.length, m.unmapped.length ? "add them to a wing" : "every module has a home", m.unmapped.length ? "down" : "up");
-  $("mapissues").innerHTML = m.errors.length ? `<div class="verdict bad small"><b>The map is out of step with the code.</b> ${m.errors.slice(0, 6).map(esc).join(" · ")}${m.errors.length > 6 ? ` · and ${m.errors.length - 6} more` : ""}</div>` : "";
-  $("mapmeta").textContent = `checked ${m.generated} · map edited ${m.updated}`;
-  const stages = m.stages, col = s => {
-    const ws = W.filter(w => w.stage === s.id && mapVisible(w));
-    return `<div class="stage"><div class="sname">${esc(s.name)}</div><div class="sq">${esc(s.question)}</div>${ws.map(wingCard).join("") || `<div class="muted small sempty">nothing in this filter</div>`}</div>`;
-  };
-  $("mappipe").innerHTML = stages.filter(s => !MAP_SIDE.includes(s.id)).map(col).join("");
-  $("mapside").innerHTML = `<div class="sidegrid">${stages.filter(s => MAP_SIDE.includes(s.id)).map(col).join("")}</div>`;
-  $("maplegend").innerHTML = Object.entries(MAP_STATUS).map(([k, v]) => `<span class="lgw s-${k}"><i></i>${v}</span>`).join("") +
-    `<span class="muted">· ● open items · ◷ in use but untouched 30+ days</span>`;
-  document.querySelectorAll("#v-map .wing").forEach(b => b.onclick = () => mapShow(b.dataset.w));
-  if (mapSel) mapShow(mapSel, false);
-  const sel = $("mapwing"); if (!sel.options.length) {
-    sel.innerHTML = stages.map(s => `<optgroup label="${esc(s.name)}">${W.filter(w => w.stage === s.id && w.status !== "retired").map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join("")}</optgroup>`).join("") +
-      `<option value="__new">A new wing (needs a reason)</option>`;
-  }
-}
-function mapShow(id, scroll = true) {
-  const w = mapData.wings.find(x => x.id === id); if (!w) return;
-  mapSel = id; document.querySelectorAll("#v-map .wing").forEach(b => b.classList.toggle("sel", b.dataset.w === id));
-  const stage = (mapData.stages.find(s => s.id === w.stage) || {}).name || w.stage, el = $("mapdetail");
-  el.innerHTML = `<div class="cardhead"><div><h3>${esc(stage)}</h3><div class="dname">${esc(w.name)}</div></div><button class="iconbtn" id="mapclose" aria-label="Close">✕</button></div>
-    <div class="wtags big"><span class="wst s-${esc(w.status)}">${esc(MAP_STATUS[w.status] || w.status)}</span><span class="wv v-${esc(w.verdict)}">verdict: ${esc(MAP_VERDICT[w.verdict] || w.verdict)}</span><span class="muted small">${w.n_files} files · ${w.tests} test files · last changed ${esc(w.last_touched || "—")}${w.stale ? " · stale" : ""}</span></div>
-    <p class="dsum">${esc(w.summary)}</p>
-    ${w.run ? `<div class="dk">How to run</div><div class="mono small drun">${esc(w.run)}</div>` : ""}
-    ${w.open.length ? `<div class="dk">Open items</div><ul class="dopen">${w.open.map(o => `<li>${esc(o)}</li>`).join("")}</ul>` : ""}
-    ${w.docs.length ? `<div class="dk">Docs</div><div class="mono small">${w.docs.map(esc).join(" · ")}</div>` : ""}
-    <details class="dfiles"><summary>${w.n_files} files</summary><div class="mono small">${w.files.map(esc).join("<br>")}</div></details>
-    <div class="btnrow" style="margin-top:12px"><button class="btn" id="mapwork">✦ Work on this</button><button class="btn ghost" id="mapstatus">Where does it stand?</button></div>`;
-  el.hidden = false;
-  $("mapclose").onclick = () => { el.hidden = true; mapSel = null; document.querySelectorAll("#v-map .wing.sel").forEach(b => b.classList.remove("sel")); };
-  $("mapwork").onclick = () => mapChat(`Work on the JARVIS wing "${w.name}" (id ${w.id}, stage ${stage}). Read its entry in jarvis_map.yaml and its main files first (${w.files.slice(0, 10).join(", ")}${w.files.length > 10 ? ", …" : ""}). Extend this wing rather than starting something new: any new module goes into this wing's files in jarvis_map.yaml, and scripts/build_jarvis_map.py --check must pass.${w.open.length ? " Its open items: " + w.open.join(" | ") : ""}\n\nWhat I want to do: `);
-  $("mapstatus").onclick = () => mapChat(`Give me a short status report on the JARVIS wing "${w.name}" (id ${w.id}): what it does today, whether the current workflow uses it, its research verdict, and what is open. Read jarvis_map.yaml and the code; change nothing.`);
-  if (scroll) el.scrollIntoView({ behavior: "smooth", block: "start" });
-}
-function mapChat(prompt) { newChat(); const t = $("chatin"); t.value = prompt; t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
-$("mapfilter").querySelectorAll("button").forEach(b => b.onclick = () => { mapFilter = b.dataset.f; $("mapfilter").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); renderMap(); });
-$("mapq").oninput = () => renderMap();
-$("mapcreate").onclick = () => { $("mapnew").hidden = false; $("mapidea").focus(); };
-$("mapnewclose").onclick = () => { $("mapnew").hidden = true; };
-$("mapwing").onchange = () => { $("mapwhyl").hidden = $("mapwing").value !== "__new"; };
-$("mapplan").onclick = () => {
-  const idea = $("mapidea").value.trim(), wid = $("mapwing").value, why = $("mapwhy").value.trim();
-  if (!idea) { $("mapnewmsg").textContent = "Describe what you want first."; return; }
-  if (wid === "__new" && !why) { $("mapnewmsg").textContent = "Say why no existing wing fits."; return; }
-  $("mapnewmsg").textContent = "";
-  const w = mapData && mapData.wings.find(x => x.id === wid);
-  const where = w ? `It extends the existing wing "${w.name}" (id ${w.id}); read that wing's entry in jarvis_map.yaml and its files first.`
-    : `I think it needs a NEW wing, because: ${why}. Before building, check jarvis_map.yaml for an existing wing that fits and tell me if one does. Only if none fits, add a new wing with a why_new line.`;
-  mapChat(`I want to add to JARVIS: ${idea}\n\n${where} Propose a short plan first (which files change, any new file and which wing it joins, how it is tested) and wait for my go-ahead. Keep jarvis_map.yaml in step so scripts/build_jarvis_map.py --check passes.`);
-};
 let jobId = null, jobTimer = null;
 async function loadControls() {
   const c = await api("/api/controls");
@@ -774,7 +688,6 @@ async function refresh(force) {
     if (due("cmp", 60000, force)) safe(loadCompare);
   }
   else if (view === "research") { if (due("research", 60000, force)) safe(loadResearch); }
-  else if (view === "map") { if (due("map", 300000, force && !mapData)) safe(loadMap); }
   else if (view === "controls") { if (due("controls", 15000, force)) safe(loadControls); }
   else if (view === "chats") { if (force) safe(renderChatsView); }
   else if (view === "symbol") {

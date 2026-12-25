@@ -213,13 +213,29 @@ def debt_and_cash(company: CompanyFacts, currency: str) -> tuple[Sourced, Source
     return debt, Sourced(total_cash, f"{src} at {date}"), date
 
 
-def diluted_shares(company: CompanyFacts) -> Sourced:
+def diluted_shares(company: CompanyFacts, *, split_events=None,
+                   as_of: dt.date | None = None) -> Sourced:
+    """Latest filed weighted-average diluted count, on the price's split basis.
+
+    With `split_events` and `as_of` (the price's date), a split after the filing
+    is applied so `price * shares` is one unit of account. Without them the
+    count is returned as filed, which is wrong across a split.
+    """
     found = [f for f in company.facts if f.concept in DILUTED_SHARES and f.unit == "shares"
-             and not f.is_instant and f.form in STATEMENT_FORMS]
+             and not f.is_instant and f.form in STATEMENT_FORMS
+             and (as_of is None or f.filed <= as_of)]
     if not found:
         return Sourced(None, "UNKNOWN: no diluted share count filed")
     latest = max(found, key=lambda f: (f.period_end, f.filed))
-    return Sourced(latest.value, f"{_cite(latest)}, period to {latest.period_end}")
+    source = f"{_cite(latest)}, period to {latest.period_end}"
+    if split_events and as_of is not None:
+        from jarvis.research.share_basis import shares_on_basis
+
+        adj = shares_on_basis(latest.value, concept=latest.concept, period_end=latest.period_end,
+                              filed=latest.filed, as_of=as_of, events=split_events)
+        if adj.applied:
+            return Sourced(adj.value, f"{source}; {adj.note}")
+    return Sourced(latest.value, source)
 
 
 def revenue_cagr(company: CompanyFacts, currency: str, years: int = 3) -> Sourced:
@@ -277,13 +293,14 @@ class DcfInputs:
         return Sourced(self.price.value * self.shares.value, "price x diluted shares")  # type: ignore[operator]
 
 
-def inputs_from_filings(symbol: str, company: CompanyFacts, price: Sourced) -> DcfInputs:
+def inputs_from_filings(symbol: str, company: CompanyFacts, price: Sourced, *,
+                        split_events=None, price_date: dt.date | None = None) -> DcfInputs:
     currency = reporting_currency(company)
     debt, cash, date = debt_and_cash(company, currency)
     capex = ttm(company, CAPEX, currency=currency)
     out = DcfInputs(
         symbol=symbol, company=company.name, currency=currency, price=price,
-        shares=diluted_shares(company),
+        shares=diluted_shares(company, split_events=split_events, as_of=price_date),
         revenue_ttm=ttm(company, CONCEPT_CHAINS["revenue"], currency=currency),
         net_income_ttm=ttm(company, CONCEPT_CHAINS["net_income"], currency=currency),
         ocf_ttm=ttm(company, CONCEPT_CHAINS["operating_cash_flow"], currency=currency),

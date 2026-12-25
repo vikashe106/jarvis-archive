@@ -380,20 +380,19 @@ def make_price_refresh_job(max_calls: int = 15_000) -> ScheduledJob:
     """
     import asyncio
 
+    import pandas as pd
+
     from jarvis.paths import data_root
     from jarvis.providers.market.eodhd import EodhdClient
     from jarvis.storage.gapfill import refresh, write_manifest
 
     def symbols(data: Path) -> list[str]:
-        # The liquid snapshot's names AND the wide refresh set (every
-        # SEC-registered stock >= $3 and >= $1M/day). Refreshing only the
-        # snapshot's names was a closed loop: everything else froze on
-        # 2026-09-02 and could never re-enter. See jarvis/storage/wide_universe.py.
-        from jarvis.storage.wide_universe import refresh_symbols
-
-        if not sorted((data / "reference/liquid_universe").glob("*.parquet")):
+        snaps = sorted((data / "reference/liquid_universe").glob("*.parquet"))
+        if not snaps:
             raise RuntimeError("no dated liquid-universe snapshot")
-        return refresh_symbols(data, utc_now().date())
+        frame = pd.read_parquet(snaps[-1])
+        names = {str(s).strip().upper() for s in frame.loc[frame["passed"], "symbol"].dropna()}
+        return ["SPY", *sorted(names - {"SPY"})]
 
     async def fetch(data: Path):
         async with EodhdClient(get_settings()) as client:
@@ -489,21 +488,7 @@ def make_fundamentals_refresh_job() -> ScheduledJob:
             for line in (result.stdout or "").splitlines()
             if line.startswith("fetched")
         ]
-        # Then fill in names that have never been fetched, from the wide refresh
-        # set (jarvis/storage/wide_universe.py). No --refresh: cached companies
-        # are skipped without a request, so after the first catch-up this costs
-        # only the few newly listed or newly liquid names each week.
-        wide = REPO / "data/reference/refresh_candidates.parquet"
-        if wide.exists():
-            extra = subprocess.run(
-                [sys.executable, str(REPO / "scripts/fetch_fundamentals.py"),
-                 "--symbols", "6000", "--no-report", "--universe", str(wide)],
-                capture_output=True, text=True, timeout=7200, cwd=str(REPO),
-            )
-            if extra.returncode != 0:
-                raise RuntimeError((extra.stderr or extra.stdout)[-200:])
-            lines += [x for x in (extra.stdout or "").splitlines() if x.startswith("fetched")]
-        return " | ".join(x[:60] for x in lines[-2:]) if lines else "refreshed"
+        return lines[-1][:90] if lines else "refreshed"
 
     return ScheduledJob(
         "fundamentals_refresh",

@@ -444,7 +444,6 @@ def serve(args) -> None:
         "sectors": (30, lambda: wf.sectors_view(book)),
         "mnews": (300, lambda: wf.market_news_view(book)),
         "research": (60, lambda: wf.research_view()),
-        "map": (300, lambda: wf.map_view()),
         "news": (900, lambda: wf.news_view(book, held_symbols())),
     }
 
@@ -677,7 +676,7 @@ def serve(args) -> None:
                 self._json(lambda: cached("sma200", 600, lambda: sma200.latest() or {}))
             elif url.path == "/api/compare":
                 self._json(lambda: cached("compare", 60, book.compare))
-            elif url.path in ("/api/research", "/api/map", "/api/market", "/api/news", "/api/real", "/api/state"):
+            elif url.path in ("/api/research", "/api/market", "/api/news", "/api/real", "/api/state"):
                 key = url.path.rsplit("/", 1)[-1]
                 try:
                     body = json.dumps(cached(key, *warm_views[key]), default=str).encode("utf-8")

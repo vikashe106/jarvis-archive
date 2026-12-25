@@ -307,13 +307,6 @@ creates a new version** and does not inherit the approved track record.
   (or `screen --deep`), then `value`, `fundamentals`, `benford`, news and macro
   on the names that matter. Never answer from memory or from an earlier run's
   tables.
-- **The `fsi-*` skills are part of that process.** `.claude/skills/fsi-*` are
-  Anthropic's financial-services workflows (earnings preview and analysis,
-  thesis tracker, comps, DCF, initiation, morning note, catalysts, rebalance,
-  tax-loss harvesting), adapted by `scripts/install_fsi_skills.py`: data comes
-  from JARVIS's own tools, ratings and price targets are replaced by the
-  evidence verdict and the reverse DCF, and the output goes through `jarvis
-  note`. `jarvis-screen` step 6 says which one applies when.
 - **A written research note on a security goes through `jarvis note`.** `note new
   SYMBOL` builds the evidence file and the tables; Thesis and Risks are written
   by hand from those tables; `note check FILE` must PASS before the note is

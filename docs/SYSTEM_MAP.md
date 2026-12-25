@@ -4,11 +4,6 @@
 memory disagrees with this file, this file is checked against the code and the
 disagreement is fixed in one of them. Rules for what wins are at the bottom.
 
-**Every part of Jarvis, listed:** `jarvis_map.yaml` (27 wings, each with its
-pipeline stage, status, verdict, files and open items). This file explains how
-the parts fit; that one says what exists. `scripts/build_jarvis_map.py --check`
-fails when a module belongs to no wing, so new work names the wing it extends.
-
 Windows baseline reconciled 2026-12-10 (Windows desktop, from the repo at `f75bb3f` plus this change).
 
 ---
@@ -208,4 +203,3 @@ memory file. A memory note is a pointer to the repo, never the only copy.
 | Data providers | `DATA_CATALOG.md`, `docs/FUTURE_DATA_GAPS.md` |
 | Mac tool guide and prompts | `mac/README.md` |
 | Web app | `docs/WEB_APP.md` |
-| Every wing, its status and open items | `jarvis_map.yaml` (`scripts/build_jarvis_map.py`) |

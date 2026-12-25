@@ -42,8 +42,6 @@
   <a data-view="news"><i>☰</i><span>News</span></a>
   <a data-view="screener"><i>⌕</i><span>Screener</span></a>
   <a data-view="chats"><i>✦</i><span>Chats</span></a>
-  <div class="navsep">Jarvis</div>
-  <a data-view="map"><i>◈</i><span>Map</span></a>
   <div class="navsep">Portfolios</div>
   <a data-view="real"><i>$</i><span>Real money</span></a>
   <a data-view="paper"><i>◎</i><span>Paper book</span></a>
@@ -171,33 +169,6 @@
     <button class="btn" id="brun">Run</button><span id="bstatus" class="muted small"></span>
   </div></div>
   <div id="bout"></div>
-</section>
-
-<!-- ============================== MAP -->
-<section class="view" id="v-map" hidden>
-  <div class="grid kpis" id="mapkpis"></div>
-  <div id="mapissues"></div>
-  <div class="cardhead maptools">
-    <div class="seg big" id="mapfilter"><button data-f="all" class="on">All</button><button data-f="live">In use</button><button data-f="attention">Needs attention</button><button data-f="retired">Retired</button></div>
-    <span class="maptools-r"><input id="mapq" class="inp" placeholder="Find a wing or file" autocomplete="off"><button class="btn" id="mapcreate">＋ Create</button></span>
-  </div>
-  <div class="card" id="mapnew" hidden>
-    <div class="cardhead"><h3>Add to JARVIS</h3><button class="iconbtn" id="mapnewclose" aria-label="Close">✕</button></div>
-    <div class="mapform">
-      <label>What do you want to build or change?<textarea id="mapidea" class="inp" rows="3" placeholder="e.g. Flag when a held name reports earnings inside its holding window"></textarea></label>
-      <label>Which wing does it extend?<select id="mapwing" class="inp"></select></label>
-      <label id="mapwhyl" hidden>Why does no existing wing fit?<input id="mapwhy" class="inp" placeholder="One sentence"></label>
-      <div class="btnrow"><button class="btn" id="mapplan">✦ Plan it with JARVIS</button><span class="muted small" id="mapnewmsg"></span></div>
-    </div>
-    <p class="note">JARVIS proposes a plan first and waits for your go-ahead. New code goes into the wing you pick, so nothing ends up orphaned.</p>
-  </div>
-  <div class="card" id="mapdetail" hidden></div>
-  <div class="card"><div class="cardhead"><h3>How a stock moves through JARVIS</h3><span class="muted small" id="mapmeta"></span></div>
-    <div class="pipe" id="mappipe"></div>
-    <div class="maplegend small" id="maplegend"></div></div>
-  <div class="card"><div class="cardhead"><h3>Research track and platform</h3><span class="muted small">where edges are tested, and what keeps it all running</span></div>
-    <div id="mapside"></div></div>
-  <p class="note">Built from <span class="mono">jarvis_map.yaml</span>, checked against the code by <span class="mono">scripts/build_jarvis_map.py</span>. Every module belongs to exactly one wing; click a wing to work on it.</p>
 </section>
 
 <!-- ============================== RESEARCH -->

@@ -32,6 +32,7 @@ import pandas as pd
 
 from jarvis.research.fundamental_features import FEATURE_NAMES, compute_features
 from jarvis.research.fundamental_universe import UniverseScreen, classify
+from jarvis.research.share_basis import split_events_from_frame
 from jarvis.research.fundamentals import (
     FundamentalsRepository,
     TickerMap,
@@ -138,6 +139,11 @@ def build(
             del company
             continue
         series = frame.set_index("date")["adj_close"].astype("float64")
+        # The adjusted close divides out every split up to the LAST bar, so the
+        # filed share count must be put on that basis or every name that later
+        # split gets a too-small market cap -- look-ahead (share_basis.py).
+        splits = split_events_from_frame(frame)
+        price_basis = series.index.max()
         # The RAW close, kept solely for the penny-stock test below. Returns
         # need the adjusted series; tradability needs the price actually quoted.
         raw_close = frame.set_index("date")["close"].astype("float64")
@@ -176,7 +182,8 @@ def build(
                 continue
             forward = float(series.iloc[position + HORIZON_SESSIONS] / price - 1.0)
 
-            features = compute_features(company, as_of, price=price)
+            features = compute_features(company, as_of, price=price,
+                                        split_events=splits, price_basis=price_basis)
             row = {
                 "date": as_of,
                 "symbol": symbol,
