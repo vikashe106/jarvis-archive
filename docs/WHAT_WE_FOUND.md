@@ -1,9 +1,4 @@
 # What we found, and what counts as an edge
-> **Qualification added 2026-12-12.** Historical trial counts, account figures and data-cost
-> scenarios below are dated. The operator excludes EODHD from the current hurdle. Retain implementation
-> costs. See `research_ledger.jsonl` entries 45, 48 and 56. Correcting split look-ahead changed measured
-> equal-weight excess versus SPY over 20 sessions from −0.61% to −0.25%. Earlier universe-dependent
-> estimates require qualification. No trial was reclassified. See `docs/SYSTEM_MAP.md` for current paths.
 
 A standing reference, because the terminal scrolls and this keeps mattering.
 Everything here is measured and every number has a ledger entry behind it.

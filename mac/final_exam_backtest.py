@@ -33,9 +33,7 @@ import portfolio_sim as ps
 import swing_backtest as bt
 import swing_config as scfg
 
-_HERE = Path(__file__).resolve().parent
-_ROOT = _HERE.parent if (_HERE.parent / "scripts/import_mac_ledger.py").is_file() else _HERE
-LEDGER = _ROOT / "research_ledger.jsonl"
+LEDGER = Path.home() / "research_ledger.jsonl"
 REPORT_DIR = Path.home() / "research"
 TRADING_DAYS = 252
 
@@ -136,17 +134,9 @@ class FrozenReport:
 
 
 def append_ledger(entry: dict) -> None:
-    if _ROOT != _HERE:
-        import sys
-
-        if str(_ROOT) not in sys.path:
-            sys.path.insert(0, str(_ROOT))
-        from scripts.import_mac_ledger import normalize
-
-        entry = normalize(json.loads(json.dumps(entry, default=str)))
     LEDGER.parent.mkdir(exist_ok=True)
-    with LEDGER.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, default=str, allow_nan=False) + "\n")
+    with LEDGER.open("a") as f:
+        f.write(json.dumps(entry, default=str) + "\n")
 
 
 def _write_frozen(report: FrozenReport) -> tuple[Path, bool]:
@@ -228,7 +218,7 @@ def run_final_exam(config: dict, data: dict | None = None,
         "test_alpha_vs_spy": windows["test"]["alpha_vs_spy"],
         "test_sharpe": windows["test"]["Sharpe"],
         "adopted": None, "reason": "logged by final_exam; set adopted manually",
-        "report": path.name, "report_written": written})
+        "report": str(path), "report_written": written})
     return report
 
 

@@ -46,11 +46,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import math
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from jarvis.apex.greeks import (
     implied_volatility,
@@ -60,15 +58,15 @@ from jarvis.apex.greeks import (
 )
 
 __all__ = [
-    "ENRICH_TOP_N",
     "IV_HISTORY_PATH",
     "MIN_OBSERVATIONS_FOR_RANK",
     "OptionSurface",
-    "enrich",
-    "load_iv_history",
-    "rank_for",
-    "record_surface",
     "surface_for",
+    "load_iv_history",
+    "record_surface",
+    "rank_for",
+    "enrich",
+    "ENRICH_TOP_N",
 ]
 
 REPO = Path(__file__).resolve().parents[2]
@@ -139,7 +137,7 @@ def _f(value: Any) -> float | None:
         out = float(value)
     except (TypeError, ValueError):
         return None
-    return out if math.isfinite(out) else None
+    return out if out == out else None  # reject NaN
 
 
 def _payload(raw: Any) -> dict:
@@ -158,7 +156,7 @@ def _usable_quote(quote: dict) -> tuple[float, float] | None:
     oi = _f(quote.get("open_interest")) or 0.0
     if mark is None or mark <= 0 or bid is None or ask is None:
         return None
-    if not 0 < bid <= mark <= ask or oi < MIN_OPEN_INTEREST:
+    if oi < MIN_OPEN_INTEREST:
         return None
     spread = (ask - bid) / mark if mark > 0 else 1.0
     if spread > MAX_RELATIVE_SPREAD or spread < 0:
@@ -220,8 +218,6 @@ def surface_for(
         back_options = candidates(BACK_MIN_DAYS)
         if not front_options:
             return fail("no expiration beyond the front-month floor")
-
-        vendor_by_expiry: dict[str, float | None] = {}
 
         def iv_at(expiration: str) -> tuple[float | None, float | None, float | None, int]:
             """(atm_iv, put_wing_iv, call_wing_iv, contracts) for one expiry."""
@@ -294,11 +290,11 @@ def surface_for(
                     continue
                 used += 1
                 v = _f(quote.get("implied_volatility"))
+                if v:
+                    vendor.append(v)
                 moneyness = strike / spot
                 if 0.97 <= moneyness <= 1.03:
                     atm.append(vol)
-                    if v and v > 0:
-                        vendor.append(v)
                 elif kind == "put" and 0.85 <= moneyness < 0.97:
                     puts.append((moneyness, vol))
                 elif kind == "call" and 1.03 < moneyness <= 1.15:
@@ -307,7 +303,7 @@ def surface_for(
             atm_iv = sum(atm) / len(atm) if atm else None
             put_iv = min(puts, key=lambda x: x[0])[1] if puts else None
             call_iv = max(calls, key=lambda x: x[0])[1] if calls else None
-            vendor_by_expiry[expiration] = (
+            surface_for._last_vendor = (  # type: ignore[attr-defined]
                 sum(vendor) / len(vendor) if vendor else None
             )
             return atm_iv, put_iv, call_iv, used
@@ -320,12 +316,12 @@ def surface_for(
             tried.append(expiration)
             atm_iv, put_iv, call_iv, used = iv_at(expiration)
             if atm_iv is not None:
-                vendor_atm = vendor_by_expiry.get(expiration)
+                vendor_atm = getattr(surface_for, "_last_vendor", None)
                 break
 
         back_iv = None
         for expiration in back_options[:MAX_EXPIRATIONS_TRIED]:
-            if expiration in tried or (tried and expiration <= tried[-1]):
+            if expiration in tried:
                 continue
             back_iv = iv_at(expiration)[0]
             if back_iv is not None:
@@ -351,7 +347,7 @@ def surface_for(
             contracts_used=used,
         )
     except Exception as exc:  # a broker hiccup must not take down a scan
-        return fail(f"surface unavailable: {type(exc).__name__}")
+        return fail(f"{type(exc).__name__}: {str(exc)[:80]}")
 
 
 def load_iv_history(path: Path | None = None) -> dict[str, list[float]]:
@@ -384,16 +380,6 @@ def record_surface(
     target = path or IV_HISTORY_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    # Store every observed snapshot separately from the one-per-day rank input.
-    # The observation clock is a receipt bound, never a venue timestamp.
-    from dataclasses import asdict
-
-    stamp = dt.datetime.now(dt.UTC).isoformat()
-    with target.with_suffix(".observations.jsonl").open("a", encoding="utf-8") as log:
-        for surface in usable:
-            log.write(json.dumps({**asdict(surface), "observed_at": stamp,
-                                  "source": "Robinhood chain snapshot", "venue_time": None,
-                                  "flow": "UNKNOWN"}, default=str, allow_nan=False) + "\n")
     new = pd.DataFrame(
         [
             {

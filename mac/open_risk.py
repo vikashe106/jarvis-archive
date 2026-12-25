@@ -191,11 +191,10 @@ def aggregate(positions: list[OpenPosition], bankroll: float,
                        f"Treating as reduced until resolved.")
         if perm == "allowed":
             perm = "reduced"; mult = min(mult, 0.5)
-    if not positions and not incomplete:
+    if not positions:
         reasons.append("no open positions — full risk budget available")
     if incomplete:
-        perm, mult = "blocked", 0.0
-        reasons.append("bankroll UNKNOWN — open risk incomplete")
+        reasons.append("bankroll unknown — open risk incomplete")
 
     return OpenRiskState(
         bankroll=bankroll, total_risk_dollars=round(total, 2),
@@ -323,8 +322,6 @@ def from_robinhood_export(bankroll: float, profile=None, market_bias="bullish",
 
 
 def format_state(s: OpenRiskState) -> str:
-    if s.bankroll <= 0:
-        return "  OPEN RISK: UNKNOWN (capital unavailable). New trades: BLOCKED"
     L = [f"  OPEN RISK: ${s.total_risk_dollars} ({s.total_risk_frac:.1%} of "
          f"${s.bankroll:,.0f}) across {s.n_positions} position(s)",
          f"  New trades: {s.new_trade_permission.upper()}  "

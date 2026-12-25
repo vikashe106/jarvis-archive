@@ -87,13 +87,13 @@ def test_news_must_name_the_company_and_opinion_is_downgraded():
     assert [e.materiality for e in out] == ["low", "low", "high"]
 
 
-def test_a_nearby_generic_disclosure_does_not_confirm_a_takeover():
+def test_a_matching_8k_within_a_day_confirms_the_headline():
     filing = ctx.Event("CF", "filing:8-K:7.01", "2026-11-24T19:49:00+00:00", "8-K", "SEC", "medium")
     out = ctx.news_events("CF", [_item("CF Industries to acquire ammonia plant")], [filing], ["cf"])
-    assert not out[0].confirmed and out[0].related_filing == "SEC"
+    assert out[0].confirmed
     late = ctx.news_events("CF", [_item("CF Industries to acquire ammonia plant", "2026-11-27T19:49:00+00:00")],
                            [filing], ["cf"])
-    assert not late[0].confirmed and not late[0].related_filing
+    assert not late[0].confirmed
 
 
 def test_event_log_appends_only_new_events(tmp_path):
@@ -106,13 +106,12 @@ def test_event_log_appends_only_new_events(tmp_path):
 
 
 def test_learn_enters_after_first_seen_and_withholds_small_samples():
-    from jarvis.core.clock import trading_days_between
-    idx = pd.to_datetime(trading_days_between(dt.date(2026, 1, 2), TODAY)[:120])
+    idx = pd.bdate_range("2026-01-02", periods=120)
     spy = pd.Series(100.0, index=idx)
     stock = pd.Series(np.linspace(100, 160, 120), index=idx)  # steady 0.5/day drift
     closes = {"SPY": spy, "AAA": stock}.get
     events = [{"symbol": "AAA", "kind": "filing:8-K:2.02", "direction": "unknown",
-               "time": f"{idx[i].date()}T20:00:00Z", "first_seen": f"{idx[i].date()}T21:00:00+00:00"} for i in range(0, 80, 2)]
+               "time": str(idx[i].date()), "first_seen": f"{idx[i].date()}T21:00:00+00:00"} for i in range(0, 80, 2)]
     rows = {(r.kind, r.horizon): r for r in ctx.learn(events, closes, horizons=(5,), min_n=30)}
     r = rows[("filing:8-K:2.02", 5)]
     assert r.n == 40 and r.mean_excess > 0 and r.hit_rate == 1.0

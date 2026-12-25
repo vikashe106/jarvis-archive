@@ -65,7 +65,6 @@ class Provider(StrEnum):
     SEC_EDGAR = "sec_edgar"
     GDELT = "gdelt"
     WEBULL = "webull"
-    ALPACA = "alpaca"
     EODHD = "eodhd"
     INTERNAL = "internal"
 

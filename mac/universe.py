@@ -168,20 +168,6 @@ def load_sp1500_records() -> tuple[list[dict], dict]:
         counts[label] = len(recs)
         for r in recs:
             merged.setdefault(r["ticker"], r)   # first source wins on dup
-    # Shared universe (config/unified_universe.json): add names the jarvis screen covers
-    # that the index lists do not. Absent file -> plain S&P 1500, as before.
-    try:
-        shared = json.loads((Path(__file__).resolve().parent.parent / "config"
-                             / "unified_universe.json").read_text(encoding="utf-8"))
-        extra = 0
-        for tk, meta in shared.get("names", {}).items():
-            if tk not in merged:
-                merged[tk] = {"ticker": tk, "name": meta.get("name", ""),
-                              "sector": meta.get("sector", "")}
-                extra += 1
-        counts["shared_extra"] = extra
-    except (OSError, ValueError):
-        pass
     return list(merged.values()), counts
 
 

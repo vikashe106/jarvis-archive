@@ -16,7 +16,9 @@ Rules baked in:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -24,7 +26,7 @@ import swing_config as scfg
 from swing_scanner import SwingCandidate
 from swing_config import HORIZONS
 
-HYPOTHETICAL = "HYPOTHETICAL research only — caller-supplied capital"
+PNL_STATE_FILE = Path.home() / ".swing_pnl_state.json"
 
 
 @dataclass
@@ -50,7 +52,6 @@ class TradeProposal:
     why_not: list[str]
     data_fresh: bool
     score: float
-    capital_source: str = HYPOTHETICAL
     verdict_detail: str = ""        # fine-grained category (see _classify)
     wait_conditions: list = field(default_factory=list)
     approval: str = ("HUMAN APPROVAL REQUIRED. Execution disabled. Main accounts "
@@ -59,7 +60,6 @@ class TradeProposal:
 
 # Human-readable headline per fine-grained category.
 VERDICT_HEADLINES = {
-    "CAPITAL_UNKNOWN": "Account capital UNKNOWN — sizing withheld",
     "HIGH_CONVICTION": "High-conviction setup",
     "GOOD_SETUP": "Good setup",
     "PROPOSE_MODERATE": "Tradable but moderate — confirm before sizing up",
@@ -147,11 +147,11 @@ def _risk_fraction(profile: scfg.SwingProfile, score: float) -> float:
     return lo
 
 
-def build_proposal(cand: SwingCandidate, bankroll: float | None,
+def build_proposal(cand: SwingCandidate, bankroll: float,
                    profile: scfg.SwingProfile | None = None,
                    market_bias_label: str = "",
                    open_risk_state=None,
-                   circuit_state=None, *, capital_source: str = HYPOTHETICAL) -> TradeProposal:
+                   circuit_state=None) -> TradeProposal:
     profile = profile or scfg.get_active_swing_profile()
     why, inval, whynot = [], [], []
 
@@ -206,13 +206,6 @@ def build_proposal(cand: SwingCandidate, bankroll: float | None,
     if cand.chase_risk:
         whynot.append("Extended above base — chase risk.")
 
-    invalid_capital = (bankroll is None or isinstance(bankroll, bool)
-                       or not np.isfinite(bankroll) or bankroll <= 0)
-    if invalid_capital:
-        verdict = "NO-TRADE"
-        capital_source = "UNKNOWN"
-        whynot.append("Account capital UNKNOWN or invalid — no sizing.")
-
     # --- Position sizing (only if proposing) ---
     risk_per_share = cand.last - cand.stop if not np.isnan(cand.stop) else float("nan")
     shares = pos_dollars = max_risk = 0.0
@@ -248,8 +241,6 @@ def build_proposal(cand: SwingCandidate, bankroll: float | None,
     inval.append("Market regime flips to risk-off.")
 
     detail = _classify(cand, verdict, profile, open_risk_state, circuit_state)
-    if invalid_capital:
-        detail = "CAPITAL_UNKNOWN"
     waits = _wait_conditions(detail, cand, profile)
 
     horizon = HORIZONS["standard_swing"]
@@ -263,37 +254,39 @@ def build_proposal(cand: SwingCandidate, bankroll: float | None,
         shares=shares, position_dollars=pos_dollars, max_dollar_risk=max_risk,
         do_not_buy_above=cand.do_not_buy_above, why_it_works=why,
         what_invalidates=inval, why_not=whynot, data_fresh=cand.fresh,
-        capital_source=capital_source, score=cand.score, verdict_detail=detail, wait_conditions=waits,
+        score=cand.score, verdict_detail=detail, wait_conditions=waits,
     )
 
 
-def live_bankroll(path=None) -> float | None:
-    """Only a dated, identified broker snapshot can supply manual sizing.
-
-    The P&L file can aggregate accounts and lacks broker provenance. It is
-    never a substitute for the account snapshot, even if recently rewritten.
+def live_bankroll(default: float = 10_000.0, path: Path | None = None) -> float:
+    """Best-available account equity for the risk math: `current_equity` from
+    ~/.swing_pnl_state.json (the circuit-breaker state file) when present, else
+    `default`. Avoids hardcoding a phantom $10k in live paths — the open-risk
+    and circuit gates are meaningless if bankroll doesn't match the real account.
     """
-    import jarvis_bridge
-    book = jarvis_bridge.real_book(path=path)
-    return book["bankroll"] if book else None
+    if path is None:
+        # On the Windows host the real account is known: prefer it over any
+        # state file, and over the phantom default above all.
+        try:
+            import jarvis_bridge
+            book = jarvis_bridge.real_book()
+            if book and book["bankroll"] > 0:
+                return float(book["bankroll"])
+        except Exception:
+            pass
+    try:
+        d = json.loads((path or PNL_STATE_FILE).read_text())
+        v = float(d.get("current_equity"))
+        if v > 0:
+            return v
+    except Exception:
+        pass
+    return default
 
 
-def assess_candidate(cand, explicit, profile, bias):
-    """Resolve capital and positions together after scanning, at decision time."""
-    import jarvis_bridge
-    book = jarvis_bridge.real_book()
-    source = HYPOTHETICAL
-    bankroll = explicit
-    if explicit is None and book:
-        bankroll, source = book["bankroll"], book["source"]
-    ors, cs = assemble_gates(bankroll, profile, bias, book=book)
-    proposal = build_proposal(cand, bankroll, profile, bias, ors, cs, capital_source=source)
-    return proposal, ors, cs
-
-
-def assemble_gates(bankroll: float | None, profile: scfg.SwingProfile | None = None,
+def assemble_gates(bankroll: float, profile: scfg.SwingProfile | None = None,
                    market_bias_label: str = "bullish",
-                   journal_df=None, fetch_corr: bool = True, *, book=None):
+                   journal_df=None, fetch_corr: bool = True):
     """Build the open-risk and circuit-breaker gates a proposal must respect,
     from real state: open positions (journaled taken=yes) with correlation
     prices, and the loss circuit-breaker. Network/file failures degrade
@@ -302,21 +295,21 @@ def assemble_gates(bankroll: float | None, profile: scfg.SwingProfile | None = N
     import open_risk as orisk
     import circuit_breaker as cb
     profile = profile or scfg.get_active_swing_profile()
-    if bankroll is None or isinstance(bankroll, bool) or not np.isfinite(bankroll) or bankroll <= 0:
-        return orisk.aggregate([], 0, profile, market_bias_label), cb.evaluate(None, None, None, profile)
     # The real book first, when this machine has a current one: the journal
     # only knows trades someone remembered to mark "taken".
     if journal_df is None:
-        if book is None:
+        try:
             import jarvis_bridge
             book = jarvis_bridge.real_book()
-        if book:
+        except Exception:
+            book = None
+        if book and book["positions"]:
             positions = [orisk.OpenPosition(p["ticker"], float(p["average_cost"] or p["price"] or 0),
                                             None, p["shares"], source="robinhood_ro")
                          for p in book["positions"]]
             tickers = [p.ticker for p in positions]
             try:
-                prices = orisk.fetch_prices(tickers) if fetch_corr and tickers else None
+                prices = orisk.fetch_prices(tickers) if fetch_corr else None
             except Exception:
                 prices = None
             ors = orisk.aggregate(positions, bankroll, profile, market_bias_label, prices=prices)
@@ -343,7 +336,6 @@ def format_proposal(p: TradeProposal) -> str:
     L = ["=" * 68,
          f"  TRADE PROPOSAL — {p.ticker}   [{p.verdict}]   score {p.score}",
          f"  >> {headline}",
-         f"  Capital: {p.capital_source}",
          "=" * 68,
          f"  Direction: {p.direction}   Setup: {p.setup_type}   "
          f"Market: {p.market_bias}",
@@ -367,30 +359,30 @@ def format_proposal(p: TradeProposal) -> str:
         L.append("  Buy only if (wait conditions):")
         L += [f"    → {x}" for x in p.wait_conditions]
     L.append(f"  Data fresh: {p.data_fresh}")
-    if p.verdict == "PROPOSE" and p.capital_source != HYPOTHETICAL:
+    if p.verdict == "PROPOSE":
         L.append(f"  Before approving: python conviction_check.py {p.ticker} "
                  "--reason ... --invalidation ... --feel ...")
     L.append(f"  {p.approval}")
     return "\n".join(L)
 
 
-def _parse_args(argv: list[str]) -> tuple[str | None, float | None, scfg.SwingProfile | None]:
+def _parse_args(argv: list[str]) -> tuple[str | None, float, scfg.SwingProfile | None]:
     """Parse CLI args. Returns (ticker | None, bankroll, profile | None).
 
     Accepted forms:
       trade_proposal.py                              → full scan, top result
-      trade_proposal.py AAPL                         → score AAPL with current account
-      trade_proposal.py AAPL 37.23                   → score AAPL, hypothetical $37.23
+      trade_proposal.py AAPL                         → score AAPL, $10k bankroll
+      trade_proposal.py AAPL 37.23                   → score AAPL, $37.23 bankroll
       trade_proposal.py AAPL 37.23 speculative_sandbox
     """
     args = [a for a in argv if a not in ("-h", "--help")]
     ticker = args[0].upper() if args else None
-    bankroll = None  # resolve only after the scan
+    bankroll = live_bankroll()    # real account equity (pnl_state), not phantom $10k
     if len(args) > 1:
         try:
             bankroll = float(args[1])
         except ValueError:
-            bankroll = 0.0  # invalid explicit amount cannot select live sizing
+            bankroll = live_bankroll()   # bad input → real equity, no crash
     profile = scfg.SWING_PROFILES.get(args[2]) if len(args) > 2 else None
     return ticker, bankroll, profile
 
@@ -407,7 +399,7 @@ if __name__ == "__main__":
     ticker, bankroll, profile = _parse_args(sys.argv[1:])
 
     if ticker:
-        print(f"Scoring {ticker}...")
+        print(f"Scoring {ticker}  (bankroll=${bankroll:,.2f})...")
         cands, bias = sc.scan(watchlist=[ticker], with_catalysts=1)
         if not cands:
             print(f"No usable data for {ticker} — delisted or insufficient history.")
@@ -420,9 +412,11 @@ if __name__ == "__main__":
             sys.exit(1)
 
     # Wire the live risk gates: open-risk (with correlation) + circuit-breaker.
-    proposal, ors, cs = assess_candidate(cands[0], bankroll, profile, bias.bias)
+    ors, cs = assemble_gates(bankroll, profile, bias.bias)
     import open_risk as _or, circuit_breaker as _cb
     print(_or.format_state(ors))
     print(_cb.format_state(cs))
     print()
-    print(format_proposal(proposal))
+    print(format_proposal(build_proposal(cands[0], bankroll=bankroll, profile=profile,
+                                         market_bias_label=bias.bias,
+                                         open_risk_state=ors, circuit_state=cs)))

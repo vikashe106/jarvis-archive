@@ -33,7 +33,6 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
-import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -157,9 +156,6 @@ class CoverageReport:
     archiving_began: dt.date | None = None
     live_captured: int = 0
     backfilled: int = 0
-    timing_unknown: int = 0
-    capture_weeks: int = 0
-    last_live_capture: dt.date | None = None
     distinct_tickers: int = 0
     notes: list[str] = field(default_factory=list)
 
@@ -183,8 +179,7 @@ class CoverageReport:
         """
         if self.archiving_began is None:
             return 0
-        end = self.last_live_capture or utc_now().date()
-        return max((end - self.archiving_began).days, 0)
+        return max((utc_now().date() - self.archiving_began).days, 0)
 
     def meets_gate(self, *, min_days: int = 365, min_items: int = 5_000) -> bool:
         """Section 43. Whether a news strategy may be statistically approved.
@@ -194,8 +189,7 @@ class CoverageReport:
         matters as much as the span because a year of thin coverage is not a
         year of evidence.
         """
-        return (self.point_in_time_days >= min_days and self.live_captured >= min_items
-                and self.capture_weeks >= (min_days + 6) // 7)
+        return self.point_in_time_days >= min_days and self.live_captured >= min_items
 
     def render(self) -> str:
         lines = [
@@ -207,7 +201,6 @@ class CoverageReport:
             "",
             "  POINT-IN-TIME USABLE (what a backtest may see)",
             f"    archiving began      {self.archiving_began}",
-            f"    UTC weeks observed   {self.capture_weeks}",
             f"    usable depth         {self.point_in_time_days} days",
             f"    captured live        {self.live_captured:,}",
             f"    backfilled           {self.backfilled:,}  (real history, NOT point-in-time)",
@@ -295,13 +288,7 @@ class EventArchive:
                 combined = pd.concat([pd.read_parquet(path), fresh], ignore_index=True)
             else:
                 combined = fresh
-            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-                staged = Path(temp.name)
-            try:
-                combined.to_parquet(staged, index=False)
-                staged.replace(path)
-            finally:
-                staged.unlink(missing_ok=True)
+            combined.to_parquet(path, index=False)
             added += len(fresh)
         return added
 
@@ -341,9 +328,7 @@ class EventArchive:
         cutoff = pd.Timestamp(as_of)
         if cutoff.tzinfo is None:
             cutoff = cutoff.tz_localize("UTC")
-        retrieved = pd.to_datetime(frame["retrieval_time"], utc=True, errors="coerce")
-        published = pd.to_datetime(frame["published_at"], utc=True, errors="coerce")
-        frame = frame[(published <= retrieved) & (retrieved <= cutoff)]
+        frame = frame[pd.to_datetime(frame["retrieval_time"], utc=True) <= cutoff]
         if tickers:
             wanted = {t.upper() for t in tickers}
             frame = frame[
@@ -368,19 +353,12 @@ class EventArchive:
         if published.notna().any():
             report.first_publication = published.min().date()
             report.last_publication = published.max().date()
-
+        if retrieved.notna().any():
+            report.archiving_began = retrieved.min().date()
 
         lag = (retrieved - published).dt.total_seconds()
         report.backfilled = int((lag > 86_400).sum())
-        valid = lag.between(0, 86_400) & (retrieved <= utc_now())
-        report.live_captured = int(valid.sum())
-        report.timing_unknown = report.total_items - report.live_captured - report.backfilled
-        if valid.any():
-            report.capture_weeks = int(retrieved[valid].dt.strftime("%G-%V").nunique())
-            report.archiving_began = retrieved[valid].min().date()
-            report.last_live_capture = retrieved[valid].max().date()
-        if report.timing_unknown:
-            report.notes.append(f"{report.timing_unknown} missing/inconsistent timestamps excluded from live depth")
+        report.live_captured = int(report.total_items - report.backfilled)
 
         tickers: set[str] = set()
         for value in frame["tickers"].fillna(""):

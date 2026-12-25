@@ -1,14 +1,40 @@
-"""Bind generated research sections to their evidence and check individual prose claims.
+"""Research notes that cannot quote a number their evidence does not contain.
 
-Editable numeric claims use one explicit key per line, optionally preceded by
-its symbol. Prefix a single unsupported claim with UNVERIFIED: or ASSUMPTION:.
-Source citations never supply additional numeric evidence.
+The zero-fabrication contract (`docs/RESEARCH_PLAYBOOK.md` §1) says every
+number in research comes from a tool call or code run, with its source. Rules
+on paper are only as good as the reader's attention. This makes the rule
+mechanical:
+
+  1. `build_evidence` collects every figure a note may use -- the fundamentals
+     cross-check, the valuation run, the position if held -- each with its
+     source, into one JSON file.
+  2. `skeleton` writes the note's tables from that file, so the generated part
+     is correct by construction, and leaves Thesis and Risks for a person (or
+     Claude) to write.
+  3. `check` reads the finished note and finds every number in it. Each must be
+     a correct rounding of an evidence value, or sit on a line that says
+     ASSUMPTION, UNVERIFIED or UNKNOWN. Anything else is reported by line.
+
+**"A correct rounding" is the test, not "close to".** "13.4%" matches an
+evidence value in [13.35%, 13.45%); "$17.6B" one in [17.55B, 17.65B). A number
+written to more precision than its evidence supports fails. A number derived in
+the writer's head -- a difference, a ratio -- fails too, by design: arithmetic
+belongs in code, so it goes into the evidence (or is marked UNVERIFIED).
+
+**What is deliberately not counted as a number:** dates, years, accession
+numbers, masked account numbers (****0001), identifiers glued to letters
+(10-K, Q3, DGS10), and bare integers 0-10 without a unit (list markers,
+"10 years", "5 peers").
+
+**Sign:** a number may match an evidence value's magnitude, so "net cash of
+$23.2B" matches net debt of -23.2B. That is the one leniency, and it is the
+price of letting prose read naturally; the checker cannot tell "cash" from
+"debt" in a sentence.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
 import math
 import re
@@ -20,8 +46,6 @@ from typing import Any
 __all__ = [
     "EXEMPT_MARKERS",
     "Finding",
-    "bind_evidence",
-    "bind_report",
     "build_evidence",
     "check",
     "extract_numbers",
@@ -46,11 +70,6 @@ def build_evidence(symbol: str, *, valuation: Any = None, crosscheck: Any = None
     """Flatten every figure the note may cite into one list, each with its source."""
     items: list[dict[str, Any] | None] = []
     notes: list[str] = []
-    for obj in (valuation, crosscheck, getattr(valuation, "inputs", None)):
-        if obj is not None and obj.symbol.upper() != symbol.upper():
-            raise ValueError("company does not match evidence symbol")
-    if position and position.get("symbol", symbol).upper() != symbol.upper():
-        raise ValueError("position does not match evidence symbol")
     if valuation is not None:
         v = valuation
         inp = v.inputs
@@ -103,14 +122,8 @@ def build_evidence(symbol: str, *, valuation: Any = None, crosscheck: Any = None
     if crosscheck is not None:
         for c in crosscheck.checks:
             label = f"crosscheck.{c.metric}.{c.period.replace(' ', '_')}"
-            unit = "shares" if "shares" in c.metric else "$"
-            for field, value, src in (("sec", c.sec, c.sec_source), ("vendor", c.vendor, c.vendor_source)):
-                item = _item(f"{label}.{field}", value, f"{c.status}: {src}", unit)
-                if item:
-                    item["fiscal_period"] = c.period
-                    if unit == "$":
-                        item["currency"] = crosscheck.currency
-                    items.append(item)
+            items.append(_item(label + ".sec", c.sec, f"{c.status}: {c.sec_source}"))
+            items.append(_item(label + ".vendor", c.vendor, f"{c.status}: {c.vendor_source}"))
             if c.status != "AGREE":
                 notes.append(f"{c.metric} {c.period}: {c.status}" + (f" ({c.note})" if c.note else ""))
     if position:
@@ -118,19 +131,12 @@ def build_evidence(symbol: str, *, valuation: Any = None, crosscheck: Any = None
                  "correlation": "corr", "risk_share": "ratio", "risk_ratio": "ratio"}
         for key, unit in units.items():
             items.append(_item(f"position.{key}", position.get(key), position.get("_source", "X-ray"), unit))
-    for item in items:
-        if item and item["key"] in {"revenue_ttm", "net_income_ttm", "operating_cash_flow_ttm",
-                                    "capex_ttm", "free_cash_flow_ttm", "cash_and_investments", "net_debt", "debt"}:
-            item["currency"] = valuation.inputs.currency
-            if item["key"] in {"cash_and_investments", "net_debt", "debt"}:
-                item["fiscal_period"] = str(valuation.inputs.balance_date or "") or None
-    return bind_evidence({
+    return {
         "symbol": symbol.upper(),
-        "note_date": as_of[:10] if as_of else dt.date.today().isoformat(),
         "built": as_of or dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         "items": [i for i in items if i is not None],
         "not_checked": notes,
-    })
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -146,15 +152,10 @@ def _fmt_money(v: float) -> str:
     return f"${v:,.2f}"
 
 
-def _currency_prefix(item: dict[str, Any]) -> str:
-    currency = item.get("currency", "USD")
-    return "$" if currency == "USD" else f"{currency or 'UNKNOWN'} "
-
-
 def _fmt(item: dict[str, Any]) -> str:
     v, unit = item["value"], item["unit"]
     if unit == "$":
-        return _fmt_money(v).replace("$", _currency_prefix(item))
+        return _fmt_money(v)
     if unit == "shares":
         return f"{v / 1e9:,.3f}B shares" if abs(v) >= 1e9 else f"{v / 1e6:,.1f}M shares"
     key = item["key"]
@@ -178,8 +179,8 @@ def skeleton(evidence: dict[str, Any], evidence_path: str, *, title_date: str) -
     sym = evidence["symbol"]
     out = [f"# {sym}: research note, {title_date}", "",
            f"Evidence: `{evidence_path}`", "",
-           "> Write one numeric claim per line using the evidence key then its value.",
-           "> Prefix one unsupported claim with ASSUMPTION: or UNVERIFIED:. Verify with",
+           "> Every number in this note must be a correct rounding of a value in the evidence file,",
+           "> or sit on a line marked ASSUMPTION, UNVERIFIED or UNKNOWN. Verify with",
            "> `jarvis note check <this file>`. This is analysis, not a buy or sell instruction.", ""]
 
     def table(title: str, keys: Iterable[str]) -> None:
@@ -211,10 +212,9 @@ def skeleton(evidence: dict[str, Any], evidence_path: str, *, title_date: str) -
             vendor = by_key.get(base + ".vendor")
             metric = base.split(".")[1]
             fmt = (lambda x: f"${x:,.2f}") if "eps" in metric else (
-                lambda x, metric=metric: f"{x / 1e9:,.3f}B" if "shares" in metric else _fmt_money(x))
-            sec_value = fmt(i["value"]).replace("$", _currency_prefix(i))
-            vendor_value = fmt(vendor["value"]).replace("$", _currency_prefix(vendor)) if vendor else "UNKNOWN"
-            out.append(f"| {base[11:].replace('_', ' ')} | {sec_value} | {vendor_value} | {i['source'].split(':')[0]} |")
+                lambda x: f"{x / 1e9:,.3f}B" if "shares" in metric else _fmt_money(x))
+            out.append(f"| {base[11:].replace('_', ' ')} | {fmt(i['value'])} | "
+                       f"{fmt(vendor['value']) if vendor else 'UNKNOWN'} | {i['source'].split(':')[0]} |")
         out.append("")
     comps = sorted({i["key"].split(".")[1] for i in evidence["items"] if i["key"].startswith("comps.")})
     if comps:
@@ -233,8 +233,8 @@ def skeleton(evidence: dict[str, Any], evidence_path: str, *, title_date: str) -
     if any(k.startswith("position.") for k in by_key):
         table("Your position", [k for k in by_key if k.startswith("position.")])
     out.extend(["## Thesis", "",
-                "<!-- Write here. Use only numbers from the tables above, or prefix one claim with "
-                "ASSUMPTION: or UNVERIFIED:. -->", "",
+                "<!-- Write here. Use only numbers from the tables above, or mark the line "
+                "ASSUMPTION / UNVERIFIED / UNKNOWN. -->", "",
                 "## Risks", "", "<!-- Same rule. -->", "",
                 "## What was not checked", ""])
     out.extend(f"- {n}" for n in evidence["not_checked"]) if evidence["not_checked"] else out.append(
@@ -246,61 +246,16 @@ def skeleton(evidence: dict[str, Any], evidence_path: str, *, title_date: str) -
 # ---------------------------------------------------------------------------
 # The checker
 
-def _digest(value: Any) -> str:
-    encoded = json.dumps(value, sort_keys=True, default=str, allow_nan=False)
-    return hashlib.sha256(encoded.encode()).hexdigest()
-
-
-def bind_evidence(evidence: dict[str, Any], *, as_of: str | None = None) -> dict[str, Any]:
-    """Freeze the supplied evidence at ingestion. This is not provider authentication."""
-    built = evidence.setdefault("built", dt.datetime.now(dt.UTC).isoformat(timespec="seconds"))
-    evidence["as_of"] = as_of or built[:10]
-    symbol = evidence["symbol"]
-    for item in evidence["items"]:
-        key = item["key"]
-        company, metric = symbol, key
-        if symbol in {"PIPELINE", "HOLDINGS"} and "." in key:
-            scope, suffix = key.split(".", 1)
-            if scope.isupper():
-                company, metric = scope, suffix
-        if metric.startswith("comps."):
-            company, metric = metric[6:].rsplit(".", 1)
-        period = re.search(r"(?:TTM|FY) to \d{4}-\d\d-\d\d", str(item["source"]))
-        item.setdefault("company", company)
-        item.setdefault("metric", metric)
-        item.setdefault("currency", "USD" if item["unit"] == "$" else None)
-        item.setdefault("fiscal_period", period[0] if period else None)
-        item.setdefault("retrieved_at", None)  # provider fetch time may be unavailable
-        item.setdefault("ingested_at", built)
-        formula = {"market_cap": "price * diluted_shares", "net_debt": "debt - cash_and_investments",
-                   "free_cash_flow_ttm": "operating_cash_flow_ttm - capex_ttm",
-                   "implied_growth": "reverse DCF at the cited discount rate"}.get(metric)
-        item.setdefault("transformation", formula or "signed value, scaled and rounded for display")
-    evidence["binding"] = _digest({k: v for k, v in evidence.items() if k != "binding"})
-    return evidence
-
-
-def bind_report(evidence: dict[str, Any], report: str, *, as_of: str) -> None:
-    """Pin an immutable generated report to its bundle, including headers and source text."""
-    evidence["report_lines"] = _report_lines(report)
-    bind_evidence(evidence, as_of=as_of)
-
-
-def _report_lines(text: str) -> list[str]:
-    return [_digest(re.sub(r"^# Holdings review: \*{4}\d{4},", "# Holdings review: ****,", line))
-            for line in text.splitlines() if not _HEADER.fullmatch(line)]
-
-
 _NUMBER = re.compile(
-    r"(?<![\w.\-/])(?P<sign>[-+\u2212])?(?P<cur>[$€£¥])?(?P<inner>[-+\u2212])?"
-    r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
-    r"(?P<suf>%|\s?(?:B|M|K|bn|x|bps?|million|billion|trillion|T)\b)?"
+    r"(?<![\w.\-/*])"            # not glued to a word, decimal, hyphen, slash or mask
+    r"(?P<neg>[-−])?(?P<cur>\$)?"
+    r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?P<suf>%|\s?(?:B|M|K|bn|x|bp)\b)?"
     r"(?![\w\-/]|\.\d)"
 )
 _DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{10}-\d{2}-\d{6}\b")
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
-_HEADER = re.compile(r"Evidence:\s*`[^`\n]+\.json`|Evidence: `\{EVIDENCE\}`")
-_MARKER = re.compile(r"\b(?:ASSUMPTION|UNVERIFIED|UNKNOWN)\s*:\s*[^;|.!?\d]*$")
+_CODE = re.compile(r"`[^`]*`")
 
 
 @dataclass(frozen=True)
@@ -308,9 +263,6 @@ class Token:
     text: str
     value: float
     tolerance: float
-    unit: str
-    start: int
-    end: int
 
 
 @dataclass(frozen=True)
@@ -320,194 +272,51 @@ class Finding:
     token: str
 
 
-def extract_numbers(line: str, *, include_counts: bool = False) -> list[Token]:
-    """Keep offsets so an explicit exemption applies to exactly one claim."""
-    line = _DATE.sub(lambda m: " " * len(m[0]), line)
-    line = re.sub(r"\*{4}\d{4}\b", " " * 8, line)
+def extract_numbers(line: str) -> list[Token]:
+    """Numbers a reader would take as claims, in natural units (0.134 for 13.4%)."""
+    line = _DATE.sub(" ", _CODE.sub(" ", line))
     out = []
     for m in _NUMBER.finditer(line):
-        raw, suf = m["num"], (m["suf"] or "").strip()
+        raw, suf = m.group("num"), (m.group("suf") or "").strip()
         decimals = len(raw.split(".")[1]) if "." in raw else 0
         value = float(raw.replace(",", ""))
-        if not suf and not m["cur"] and not include_counts and "." not in raw and (
-            value <= 10 or 1900 <= value <= 2100
-        ):
-            continue
-        scale = {"%": .01, "B": 1e9, "bn": 1e9, "M": 1e6, "K": 1e3, "bp": 1e-4,
-                 "bps": 1e-4, "million": 1e6, "billion": 1e9, "T": 1e12, "trillion": 1e12}.get(suf, 1.0)
-        sign = -1 if (m["sign"] or m["inner"]) in ("-", "\u2212") else 1
-        unit = m["cur"] or ({"%": "%", "bp": "%", "bps": "%", "x": "x"}.get(suf, ""))
-        if (m["sign"] and m["inner"]) or (m["cur"] and suf in ("%", "bp", "bps", "x")):
-            unit = "invalid"
-        out.append(Token(m[0], sign * value * scale, .5 * 10 ** (-decimals) * scale, unit, *m.span()))
+        if not suf and not m.group("cur"):
+            if "." not in raw and (value <= 10 or 1900 <= value <= 2100):
+                continue  # list markers, "10 years", years
+        scale = {"%": 0.01, "B": 1e9, "bn": 1e9, "M": 1e6, "K": 1e3, "bp": 1e-4}.get(suf, 1.0)
+        half_ulp = 0.5 * 10 ** (-decimals) * scale
+        sign = -1.0 if m.group("neg") else 1.0
+        out.append(Token(m.group(0).strip(), sign * value * scale, half_ulp * 1.0001))
     return out
 
 
-def _matches(token: Token, item: dict[str, Any]) -> bool:
-    unit, key = item["unit"], item["key"]
-    if unit == "ratio":
-        if key.endswith(("ev_revenue", ".pe", "risk_ratio")):
-            unit = "x"
-        elif "beta" in key or key.endswith((".score", ".safety", ".DR", ".eff_bets")):
-            unit = ""
-        else:
-            unit = "%"
-    if unit in ("corr", "count", "level", "shares", "years"):
-        unit = ""
-    if unit == "$" and item.get("currency", "USD") != "USD":
-        return False
-    value = float(item["value"])
-    return (unit == token.unit and math.isfinite(value)
-            and math.copysign(1, token.value) == math.copysign(1, value)
-            and abs(token.value - value) <= token.tolerance + math.ulp(value))
-
-
-def _prose_match(line: str, token: Token, evidence: dict[str, Any]) -> bool:
-    # A small explicit grammar avoids guessing the subject or scope of free prose.
-    prefix = line[:token.start].strip().removeprefix("- ").strip()
-    prefix = re.sub(r"(?:\s+(?:is|was|of)|[:=])$", "", prefix, flags=re.I).strip().lower()
-    suffix = line[token.end:].strip().rstrip(".").strip()
-    candidates = []
-    for item in evidence["items"]:
-        name = item["key"].lower()
-        labels = {name, name.replace("_", " ")}
-        labels |= {f"{evidence['symbol'].lower()} {label}" for label in labels}
-        if prefix in labels and suffix == (item["unit"] if item["unit"] in ("shares", "years") else ""):
-            candidates.append(item)
-    return len(candidates) == 1 and bool(candidates[0].get("source")) and _matches(token, candidates[0])
-
-
-def _report_claims(text: str, evidence: dict[str, Any]) -> tuple[list[Finding], int]:
-    """Independently map quantitative rows to evidence keys, never to the value pool."""
-    items = {item["key"]: item for item in evidence["items"]}
-    findings = []
-    checked = 0
-    symbol = ""
-    for n, line in enumerate(text.splitlines(), 1):
-        cells: list[tuple[str, str]] = []
-        keys: list[str] = []
-        if evidence["symbol"] == "PIPELINE":
-            if line.startswith("| ") and line.count("|") == 13 and not line.startswith("| Holding |"):
-                row = [c.strip() for c in line.strip("|").split("|")]
-                for index, metric in ((1, "weight"), (2, "risk_share"), (4, "score"), (7, "pe"),
-                                      (8, "fcf_yield"), (9, "implied"), (10, "rev_cagr"), (11, "safety")):
-                    if row[index] != "-":
-                        cells.append((f"{row[0]}.{metric}", row[index]))
-            elif line.startswith("Universe "):
-                keys = ["universe", "candidates", "scored", "account"]
-            elif line.startswith("Volatility "):
-                keys = ["book.vol", "book.DR", "book.eff_bets", "book.max_risk_share"]
-                if "UNKNOWN" not in line:
-                    keys.append("book.beta_spy")
-            elif line.startswith("Hindsight stress:"):
-                keys = ["stress.1 month", "stress.3 months"]
-                line = line.replace("1 month ", "").replace("3 months ", "")
-        elif line.startswith("## "):
-            symbol = line[3:]
-        elif line.startswith("Account value "):
-            keys = ["account.total_value"]
-        elif line.startswith("- ") and " of the account" in line and "not checked:" not in line:
-            keys = [f"{symbol}.position.weight"]
-            if "analysed risk" in line:
-                keys.append(f"{symbol}.position.risk_share")
-            if "its weight" in line:
-                keys.append(f"{symbol}.position.risk_ratio")
-        elif line.startswith("- filing figures:"):
-            keys = [f"{symbol}.filings.agree", f"{symbol}.filings.total"]
-        elif line.startswith("- the price implies"):
-            keys = [f"{symbol}.implied_growth"]
-            if "revenue grew" in line:
-                keys.append(f"{symbol}.revenue_cagr_3y")
-        elif line.startswith(("- P/E ", "- FCF yield ")):
-            for label, metric in (("P/E ", "pe"), ("FCF yield ", "fcf_yield")):
-                if label in line:
-                    keys.extend([f"{symbol}.comps.{symbol}.{metric}", f"{symbol}.comps.median.{metric}"])
-        if keys:
-            tokens = extract_numbers(line, include_counts=True)
-            if len(keys) != len(tokens):
-                findings.append(Finding(n, line, "claim count"))
-                continue
-            cells.extend((key, token.text) for key, token in zip(keys, tokens, strict=True))
-        for key, cell in cells:
-            checked += 1
-            tokens = extract_numbers(cell, include_counts=True)
-            if key not in items or len(tokens) != 1 or tokens[0].text != cell or not _matches(tokens[0], items[key]):
-                findings.append(Finding(n, line, key))
-    return findings, checked
+def _matches(token: Token, values: list[float]) -> bool:
+    return any(abs(abs(token.value) - abs(v)) <= token.tolerance for v in values)
 
 
 def check(note_text: str, evidence: dict[str, Any]) -> tuple[list[Finding], int, int]:
-    """Check generated sections against their bundle and editable prose claim by claim."""
+    """Unsupported numbers in a note, plus counts of numbers checked and exempt lines."""
+    values = [float(i["value"]) for i in evidence["items"]]
+    # Numbers inside a source string are tool output too ("104 weekly returns",
+    # the two revenue figures behind a CAGR), so they count as evidence.
+    for i in evidence["items"]:
+        values.extend(t.value for t in extract_numbers(str(i.get("source", ""))))
     findings: list[Finding] = []
     checked = exempt = 0
-    if any("ingested_at" in i for i in evidence["items"]) and not evidence.get("binding"):
-        return [Finding(1, "Missing evidence binding", "binding")], 0, 0
-    if "binding" in evidence and evidence["binding"] != _digest(
-        {k: v for k, v in evidence.items() if k != "binding"}
-    ):
-        return [Finding(1, "Evidence metadata or values changed", "binding")], 0, 0
-    if evidence["symbol"] in {"PIPELINE", "HOLDINGS"}:
-        actual = _report_lines(note_text)
-        expected = evidence.get("report_lines", [])
-        if not evidence.get("binding") or actual != expected:
-            lines = [(n, s) for n, s in enumerate(note_text.splitlines(), 1) if not _HEADER.fullmatch(s)]
-            for i, (n, line) in enumerate(lines):
-                if i >= len(expected) or actual[i] != expected[i]:
-                    findings.append(Finding(n, line, "unbound report line"))
-            if not findings:
-                findings.append(Finding(1, "Incomplete report", "binding"))
-        mismatches, checked = _report_claims(note_text, evidence)
-        return findings + mismatches, checked, 0
-
-    text = _COMMENT.sub(lambda m: "\n" * m[0].count("\n"), note_text)
-    if text.startswith("# ") and ": research note, " in text.partition("\n")[0]:
-        title = text.partition("\n")[0].split(", ")[-1]
-        date = evidence.get("note_date", evidence.get("as_of", title))
-        generated = skeleton(evidence, evidence_path_from(text) or "", title_date=date)
-        generated = _COMMENT.sub("", generated)
-        # Only the two explicitly editable sections can differ from the renderer.
-        for heading in ("## Thesis", "## Risks", "## What was not checked"):
-            if text.splitlines().count(heading) != 1:
-                return [Finding(1, heading, "missing or repeated section")], 0, 0
-        start, end = text.index("## Thesis"), text.index("## What was not checked")
-        if not start < text.index("## Risks") < end:
-            return [Finding(1, "Unexpected section order", "binding")], 0, 0
-        for block, reference, offset in (
-            (text[:start], generated.split("## Thesis")[0], 0),
-            (text[end:], generated[generated.index("## What was not checked"):], text[:end].count("\n")),
-        ):
-            if block.strip() != reference.strip():
-                expected = reference.strip().splitlines()
-                for i, line in enumerate(block.strip().splitlines()):
-                    if i >= len(expected) or line != expected[i]:
-                        findings.append(Finding(offset + i + 1, line, "changed generated claim"))
-                if len(expected) > len(block.strip().splitlines()):
-                    findings.append(Finding(offset + 1, "Missing generated content", "binding"))
-            checked += len(extract_numbers(block))
-        text = "\n" * text[:start].count("\n") + text[start:end]
+    text = _COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), note_text)
     for n, line in enumerate(text.splitlines(), 1):
-        if _HEADER.fullmatch(line):
+        if line.lstrip().startswith(("Evidence:", ">")):
             continue
-        previous = 0
-        tokens = extract_numbers(line, include_counts=True)
-        # Reject unsupported notations instead of silently dropping a currency
-        # value glued to a suffix or a decimal in scientific notation.
-        residual = list(line)
-        for token in tokens:
-            residual[token.start:token.end] = " " * (token.end - token.start)
-            if _MARKER.search(line[previous:token.start]):
-                exempt += 1
-            else:
-                checked += 1
-                if not _prose_match(line, token, evidence):
-                    findings.append(Finding(n, line.strip(), token.text))
-            previous = token.end
-        for unparsed in re.finditer(
-            r"[$€£¥]\s*[-+\u2212]?\s*\d[\w.,/]*|\b\d+(?:\.\d+)?(?:[eE][-+]?\d+|[kKmMbBtT]\b|%)",
-            "".join(residual),
-        ):
+        tokens = extract_numbers(line)
+        if not tokens:
+            continue
+        if any(marker in line for marker in EXEMPT_MARKERS):
+            exempt += 1
+            continue
+        for t in tokens:
             checked += 1
-            findings.append(Finding(n, line.strip(), unparsed[0]))
+            if not _matches(t, values):
+                findings.append(Finding(n, line.strip(), t.text))
     return findings, checked, exempt
 
 

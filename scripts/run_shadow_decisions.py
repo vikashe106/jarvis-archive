@@ -39,9 +39,10 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from jarvis.core.clock import current_session, regular_session_window, utc_now
+from jarvis.core.clock import utc_now
 from jarvis.core.enums import (
     DataType,
+    MarketSession,
     Provider,
     RegimeLabel,
     StrategyState,
@@ -65,15 +66,15 @@ PANEL = REPO / "data/panels/swing_panel.parquet"
 JOURNAL = REPO / "data/shadow"
 
 
-def provenance(data_type: DataType, symbol: str | None = None, *, stamp=None) -> Provenance:
+def provenance(data_type: DataType, symbol: str | None = None) -> Provenance:
     now = utc_now()
     return Provenance(
-        provider=Provider.INTERNAL,
+        provider=Provider.TIINGO,
         data_type=data_type,
         symbol=symbol,
-        event_time=stamp or now,
+        event_time=now,
         retrieval_time=now,
-        market_session=current_session(stamp or now),
+        market_session=MarketSession.REGULAR,
     )
 
 
@@ -117,15 +118,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--feature", default="slope_ma_200")
     parser.add_argument("--candidates", type=int, default=10)
-    parser.add_argument("--regime", default="UNKNOWN")
+    parser.add_argument("--regime", default="RISK_ON")
     args = parser.parse_args()
 
     regime_label = RegimeLabel[args.regime]
     date, cross_section = latest_cross_section(args.feature)
-    panel_day = pd.Timestamp(date).date()
-    window = regular_session_window(panel_day)
-    if window is None or window.end > utc_now():
-        raise ValueError("missing or incomplete daily panel session")
     if cross_section.empty:
         print("no usable cross-section")
         return 0
@@ -154,12 +151,7 @@ def main() -> int:
     print(f"  ranked {len(candidates)}, proposals {len(proposals)}\n")
 
     if not proposals:
-        journal = ShadowJournal(JOURNAL)
-        for candidate in candidates:
-            key = f"abstain:{panel_day}:{args.feature}:{regime_label.value}:{candidate.symbol}"
-            journal.record_abstention(key, candidate.symbol, config.strategy_id,
-                                      f"no proposal | regime {regime_label.value} | panel {panel_day}")
-        print(f"  no proposals emitted | {len(candidates)} decisions checked for abstention")
+        print("  the regime permits nothing of this family; no proposals emitted")
         return 0
 
     # RESEARCH state and a zero capital limit. Either alone stops submission.
@@ -201,12 +193,12 @@ def main() -> int:
     for proposal in proposals:
         price = proposal.signal.reference_price
         quote = Quote(
-            provenance=provenance(DataType.QUOTE, proposal.symbol, stamp=window.end),
+            provenance=provenance(DataType.QUOTE, proposal.symbol),
             symbol=proposal.symbol,
-            bid=None,
-            ask=None,
+            bid=price - Decimal("0.02"),
+            ask=price + Decimal("0.02"),
             last_trade_price=price,
-            last_trade_time=window.end,
+            last_trade_time=utc_now(),
             previous_close=price,
         )
         outcome = engine.evaluate_entry(
@@ -218,7 +210,7 @@ def main() -> int:
             risk_state,
             earnings_calendar=calendar,
         )
-        journal.record_decision(outcome, note=f"scheduled shadow run | synthetic panel {panel_day} | quote spread UNKNOWN")
+        journal.record_decision(outcome, note="scheduled shadow run")
 
         stopped = outcome.blockers[0][:38] if outcome.blockers else "reached the end"
         stop_price = proposal.exit_plan.stop_price if proposal.exit_plan else None

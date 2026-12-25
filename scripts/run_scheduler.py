@@ -12,7 +12,6 @@ Scheduler. `--cycles N` runs N passes with real sleeping, for watching it work.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import subprocess
 import sys
@@ -24,10 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from decimal import Decimal
 
-from jarvis.alerting.outbox import Outbox
 from jarvis.apex.datafeed import input_fingerprint, scan_inputs
 from jarvis.apex.holdings import read_positions
-from jarvis.apex.notify import configured_channels, outbox_sink, send_all
+from jarvis.apex.notify import configured_channels, send_all
 from jarvis.apex.scan import (
     ScanState,
     diff_against,
@@ -36,13 +34,12 @@ from jarvis.apex.scan import (
     scoring_fingerprint,
 )
 from jarvis.config import get_settings
-from jarvis.core.clock import to_et, utc_now
+from jarvis.core.clock import utc_now
 from jarvis.execution.engine import DecisionEngine
 from jarvis.execution.exit_plans import ExitPlanStore
 from jarvis.execution.exit_proposals import proposal_from_decision
 from jarvis.execution.journal import ShadowJournal
 from jarvis.execution.monitor import PositionMonitor, PositionView, Urgency
-from jarvis.portfolio.protection import describe, response_rows, select_account
 from jarvis.providers.broker.adapter import RobinhoodBroker
 from jarvis.providers.broker.earnings import parse_earnings_calendar
 from jarvis.providers.broker.mcp_client import RobinhoodMcpClient
@@ -66,39 +63,11 @@ JOURNAL_DIR = REPO / "data/shadow"
 EQUITY_MARKS = REPO / "data/live/equity_marks.json"
 
 
-def _agentic_account(client: RobinhoodMcpClient) -> str:
-    return select_account(response_rows(client.get_accounts(), "accounts"), "0002", agentic=True)
-
-
-def _coverage(client, now):
-    try:
-        rows = response_rows(client.get_accounts(), "accounts")
-    except Exception:
-        return "overnight gaps uncovered; ****0001 UNKNOWN accounts; ****0002 UNKNOWN accounts"
-    reports = []
-    for suffix, agentic in (("0001", False), ("0002", True)):
-        try:
-            number = select_account(rows, suffix, agentic=agentic)
-            positions = response_rows(client.get_equity_positions(number), "positions", number)
-            quantities = {}
-            for pos in positions:
-                symbol = pos["symbol"].strip().upper()
-                qty = Decimal(str(pos["quantity"]))
-                if not symbol or not qty.is_finite() or qty < 0 or pos.get("type", "long") != "long":
-                    raise ValueError("unknown position")
-                if qty:
-                    if symbol in quantities:
-                        raise ValueError("ambiguous position")
-                    quantities[symbol] = qty
-            try:
-                active = response_rows(client.get_equity_orders(number), "orders", number)
-            except Exception:
-                active = None
-            lines = [describe(symbol, qty, active, number, now) for symbol, qty in quantities.items()]
-            reports.append(f"****{suffix} " + (", ".join(lines) or "no positions"))
-        except Exception as exc:
-            reports.append(f"****{suffix} UNKNOWN {type(exc).__name__}")
-    return "overnight gaps uncovered; " + "; ".join(reports)
+def _agentic_account(client: RobinhoodMcpClient) -> str | None:
+    accounts = client.get_accounts() or {}
+    rows = (accounts.get("data") or accounts).get("accounts", [])
+    agentic = [r for r in rows if r.get("agentic_allowed")]
+    return agentic[0]["account_number"] if agentic else None
 
 
 def make_reconcile_job() -> ScheduledJob:
@@ -107,7 +76,19 @@ def make_reconcile_job() -> ScheduledJob:
     def run() -> str:
         oauth = RobinhoodOAuthClient()
         with RobinhoodMcpClient(oauth, allow_writes=False) as client:
-            return _coverage(client, utc_now())
+            number = _agentic_account(client)
+            if number is None:
+                return "no agentic account"
+            broker = RobinhoodBroker(client, number)
+            portfolio = broker.get_portfolio()
+            orders = broker.get_open_orders()
+
+        protected = {o.symbol for o in orders if o.side.value.lower() == "sell"}
+        unprotected = [p.symbol for p in portfolio.positions if p.symbol not in protected]
+        note = f"${portfolio.total_value:,.2f}, {len(portfolio.positions)} positions"
+        if unprotected:
+            note += f"; UNPROTECTED: {', '.join(sorted(unprotected))}"
+        return note
 
     return ScheduledJob(
         "reconcile", 300.0, run, market_hours_only=True, cadence=Every(300.0)
@@ -167,10 +148,9 @@ def make_event_job() -> ScheduledJob:
             cwd=str(REPO),
         )
         if result.returncode != 0:
-            raise RuntimeError("news collection failed: inspect provider health")
+            raise RuntimeError((result.stderr or result.stdout)[-200:])
         after = EventArchive(ARCHIVE).coverage()
-        status = next((s for s in result.stdout.splitlines() if s.startswith("sources ")), "sources UNKNOWN")
-        return f"{status}; +{after.total_items - before} items, {after.total_items:,} total"
+        return f"+{after.total_items - before} items, {after.total_items:,} total"
 
     return ScheduledJob(
         "collect_events", 900.0, run, market_hours_only=False, cadence=Every(900.0)
@@ -276,7 +256,7 @@ def make_monitor_job() -> ScheduledJob:
                 last_price=(
                     quotes[p.symbol].last_trade_price if p.symbol in quotes else None
                 ),
-                last_price_time=quotes[p.symbol].last_trade_time if p.symbol in quotes else None,
+                last_price_time=now if p.symbol in quotes else None,
             )
             for p in portfolio.positions
         ]
@@ -343,100 +323,80 @@ def make_eod_job() -> ScheduledJob:
     def run() -> str:
         oauth = RobinhoodOAuthClient()
         with RobinhoodMcpClient(oauth, allow_writes=False) as client:
-            return _coverage(client, utc_now())
+            number = _agentic_account(client)
+            if number is None:
+                return "no agentic account"
+            broker = RobinhoodBroker(client, number)
+            portfolio = broker.get_portfolio()
+            orders = broker.get_open_orders()
+
+        protected = {o.symbol for o in orders if o.side.value.lower() == "sell"}
+        unprotected = sorted(
+            p.symbol for p in portfolio.positions if p.symbol not in protected
+        )
+        note = f"holding {len(portfolio.positions)} overnight"
+        if unprotected:
+            note += f"; NO STOP THROUGH THE GAP: {', '.join(unprotected)}"
+        return note
 
     return ScheduledJob("eod_gap_check", 0.0, run, cadence=BeforeClose(minutes_before=15))
 
 
 def make_overnight_job() -> ScheduledJob:
-    """Research-only watchlist refresh. No Webull or operational history writes."""
-    import asyncio
+    """Bring the bar store up to date after the close, from Webull.
 
-    from jarvis.providers.market.eodhd import EodhdClient
-    from jarvis.research.capture import closing_bars
-    from jarvis.research.context import watchlist
+    Deliberately after the session rather than during it. Fetching a partial
+    bar for today and storing it beside completed ones would put a
+    half-formed day into every moving average, and nothing downstream could
+    tell which rows were affected.
 
-    async def fetch():
-        data = REPO / "data"
-        async with EodhdClient(get_settings()) as client:
-            if not client.credential:
-                raise RuntimeError("EODHD access UNKNOWN")
-            return await closing_bars(client, data, watchlist(data), utc_now())
+    **Two passes, and the second one is the one that was missing.**
+    `backfill_bars.py` without a flag selects only tickers the store does NOT
+    hold, so this job could add new names and could never make the existing ones
+    current. Measured 2026-09-17: four consecutive successful runs of this job,
+    and SPY, QQQ, AAPL, RKLB and VST all still ended on 2026-09-04. Thirteen days
+    stale, no error reported, every moving average downstream quietly wrong.
 
-    def run() -> str:
-        return asyncio.run(fetch())
-
-    return ScheduledJob("overnight_bars", 0.0, run, cadence=AfterClose(minutes_after=30))
-
-
-def make_price_refresh_job(max_calls: int = 15_000) -> ScheduledJob:
-    """Keep data/historical/daily current from EODHD (replaces the Webull refresh).
-
-    Registered in `build()` on the operator's approval of 2026-12-13. One bulk
-    day for the whole universe, per-symbol validated windows for the rest; see
-    `jarvis.storage.gapfill`. Fails loudly when EODHD has not yet published the
-    session or SPY could not be brought current, instead of reporting success.
-    Fires 3h after the close; AfterClose's catch-up covers a sleeping machine.
+    The refresh pass is bounded to the liquid universe. Bringing all 31,206 held
+    symbols to today is 31,206 provider calls spent largely on delisted shells,
+    and a name that cannot be ranked does not need a current price.
     """
-    import asyncio
-
-    from jarvis.paths import data_root
-    from jarvis.providers.market.eodhd import EodhdClient
-    from jarvis.storage.gapfill import refresh, write_manifest
-
-    def symbols(data: Path) -> list[str]:
-        # The liquid snapshot's names AND the wide refresh set (every
-        # SEC-registered stock >= $3 and >= $1M/day). Refreshing only the
-        # snapshot's names was a closed loop: everything else froze on
-        # 2026-09-02 and could never re-enter. See jarvis/storage/wide_universe.py.
-        from jarvis.storage.wide_universe import refresh_symbols
-
-        if not sorted((data / "reference/liquid_universe").glob("*.parquet")):
-            raise RuntimeError("no dated liquid-universe snapshot")
-        return refresh_symbols(data, utc_now().date())
-
-    async def fetch(data: Path):
-        async with EodhdClient(get_settings()) as client:
-            if not client.credential:
-                raise RuntimeError("EODHD access UNKNOWN")
-            return await refresh(client, symbols(data), data / "historical/daily",
-                                 data / "historical", utc_now(), max_calls=max_calls)
 
     def run() -> str:
-        data = data_root()
-        report = asyncio.run(fetch(data))
-        write_manifest(report, data / "live", utc_now().isoformat())
-        s = report.summary()
-        spy = next((r.status for r in report.results if r.symbol == "SPY"), "UNKNOWN")
-        note = (f"EODHD {s['end']} bulk={s['appended_from_bulk']} window={s['staged']} "
-                f"current={s['current']} rejected={s['rejected']} skipped={s['skipped']} "
-                f"calls={s['eodhd_calls']}+{s['eodhd_bulk_calls']}bulk")
-        if spy not in ("APPENDED", "STAGED", "CURRENT"):
-            raise RuntimeError(f"SPY not current ({spy}) | {note}")
+        # The refresh pass runs on WEBULL now. Tiingo is cancelled, and this is
+        # the pass that has to keep working -- extending held symbols by the few
+        # sessions they are short. Verified live: 2,573 rows across 2,059
+        # symbols in ~2 minutes, the universe ending at 0 sessions behind.
+        #
+        # It APPENDS and refuses to backfill. Webull's daily bars are already
+        # adjusted and carry no split factor, which is identical to the raw
+        # close for recent sessions and wrong for older ones on any name that
+        # has split. refresh_bars_webull.py enforces that boundary rather than
+        # trusting it.
+        result = subprocess.run(
+            [sys.executable, str(REPO / "scripts/refresh_bars_webull.py")],
+            capture_output=True,
+            text=True,
+            timeout=3600,
+            cwd=str(REPO),
+        )
+        text = (result.stdout or "") + (result.stderr or "")
+        if result.returncode not in (0, 1):
+            raise RuntimeError(text[-200:])
+
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        appended = next((ln for ln in lines if ln.startswith("appended")), "no output")
+        fresh = next((ln for ln in lines if ln.startswith("freshness")), "")
+
+        # A partial failure is reported, not raised: some symbols failing is
+        # normal (delisted, mis-categorised) and must not mark the job failed
+        # and stop the rest of the night's work.
+        note = f"{appended[:70]}"
+        if fresh:
+            note += f" | {fresh[:60]}"
         return note
 
-    return ScheduledJob("price_refresh", 0.0, run, cadence=AfterClose(minutes_after=180))
-
-
-def make_activity_job() -> ScheduledJob:
-    """Rotate independently of the daily APEX fingerprint. Snapshots only."""
-    from jarvis.research.capture import activity
-    from jarvis.research.context import watchlist
-    from jarvis.research.followup import next_symbol
-
-    def run():
-        data = REPO / "data"
-        symbols = watchlist(data)
-        if not symbols:
-            return "UNKNOWN: no watchlist"
-        symbol = next_symbol(data / "research/events.sqlite3", symbols, "activity")
-        try:
-            with RobinhoodMcpClient(RobinhoodOAuthClient(), allow_writes=False) as client:
-                return activity(client, symbol, data, RiskPolicy.load().freshness.max_quote_age_seconds)
-        except Exception:
-            raise RuntimeError("activity unavailable or stale") from None
-
-    return ScheduledJob("watchlist_activity", 900, run, market_hours_only=True, cadence=Every(900))
+    return ScheduledJob("overnight_bars", 0.0, run, cadence=AfterClose(minutes_after=30))
 
 
 def make_fundamentals_refresh_job() -> ScheduledJob:
@@ -489,21 +449,7 @@ def make_fundamentals_refresh_job() -> ScheduledJob:
             for line in (result.stdout or "").splitlines()
             if line.startswith("fetched")
         ]
-        # Then fill in names that have never been fetched, from the wide refresh
-        # set (jarvis/storage/wide_universe.py). No --refresh: cached companies
-        # are skipped without a request, so after the first catch-up this costs
-        # only the few newly listed or newly liquid names each week.
-        wide = REPO / "data/reference/refresh_candidates.parquet"
-        if wide.exists():
-            extra = subprocess.run(
-                [sys.executable, str(REPO / "scripts/fetch_fundamentals.py"),
-                 "--symbols", "6000", "--no-report", "--universe", str(wide)],
-                capture_output=True, text=True, timeout=7200, cwd=str(REPO),
-            )
-            if extra.returncode != 0:
-                raise RuntimeError((extra.stderr or extra.stdout)[-200:])
-            lines += [x for x in (extra.stdout or "").splitlines() if x.startswith("fetched")]
-        return " | ".join(x[:60] for x in lines[-2:]) if lines else "refreshed"
+        return lines[-1][:90] if lines else "refreshed"
 
     return ScheduledJob(
         "fundamentals_refresh",
@@ -736,7 +682,7 @@ def make_apex_scan_job() -> ScheduledJob:
                         f"{report.median_sessions} sessions behind"
                     )
             except Exception as exc:
-                stale = f" | freshness unknown: {type(exc).__name__}"
+                stale = f" | freshness unknown: {str(exc)[:60]}"
             return (
                 f"inputs unchanged ({current_inputs}); ranking cannot have "
                 f"moved, skipped | {len(held_symbols)} held{stale}"
@@ -774,7 +720,7 @@ def make_apex_scan_job() -> ScheduledJob:
                 scores = [score_row(sym, row) for sym, row in rows]
                 ranked, _unscored = rank(scores)
         except Exception as exc:
-            option_notes = [f"option surfaces unavailable: {type(exc).__name__}"]
+            option_notes = [f"option surfaces unavailable: {str(exc)[:120]}"]
 
         # Exits, not just entries. The operator asked to be told when to leave a
         # position as well as when to take one, and `thesis_break` can only run
@@ -884,17 +830,14 @@ def make_apex_scan_job() -> ScheduledJob:
 
 
 def make_catalyst_job() -> ScheduledJob:
-    """Filings and news every ten minutes; alert on new material events.
+    """Filings and news for the watchlist every ten minutes; alert on new material events.
 
-    Two passes. The deep pass reads the watchlist one company at a time (real
-    holdings, the latest pipeline book, data/live/watchlist.json). The wide pass
-    (`market_feeds.collect_market`) reads market-wide feeds for the whole liquid
-    universe: every 8-K, ~1,000+ tagged headlines, earnings results with their
-    surprise. Phone alerts stay on the watchlist; everything is logged.
+    Watchlist: real holdings, the latest pipeline book, and data/live/watchlist.json.
     Every event is appended to data/live/catalysts.jsonl with the time JARVIS
     first saw it, which is what `jarvis context --learn` later measures. Alerts
     go only for NEW high-materiality events (an 8-K item such as 2.02, 5.02,
-    1.01 or a red flag like 4.02; or an unverified tagged headline). The macro regime is read at most every six hours (FRED's
+    1.01 or a red flag like 4.02; or a tagged news headline, marked CONFIRMED
+    or UNVERIFIED). The macro regime is read at most every six hours (FRED's
     cache) and alerts when its label changes.
 
     No language model, no broker, no order path: it reads SEC EDGAR and the free
@@ -906,53 +849,19 @@ def make_catalyst_job() -> ScheduledJob:
 
     log_path = REPO / "data/live/catalysts.jsonl"
     macro_state = REPO / "data/live/macro_state.json"
-    outbox_path = REPO / "data/live/alert_outbox.sqlite3"
 
     def run() -> str:
         layer = DataLayer(REPO / "data", get_settings())
-        # An empty watchlist no longer stops the job: the wide pass below does
-        # not depend on it.
         symbols = ctx.watchlist(REPO / "data")
-        from jarvis.research.followup import brief, update
-        from jarvis.research.market_feeds import collect_market
-        from jarvis.research.universe import research_universe
-
-        health = {}
-        log = ctx.EventLog(log_path)
-        # Deep pass, one company at a time: the held and watched names, with
-        # 10-Q/10-K and Form 4 coverage the market-wide feeds do not carry.
-        _, new = ctx.collect(layer, get_settings(), symbols, days=2, log=log, health=health)
-        # Wide pass: every 8-K and tagged headline across the liquid universe.
-        universe = research_universe(REPO / "data")
-        _, new_wide = collect_market(REPO / "data", get_settings(), universe, log=log,
-                                     state_path=REPO / "data/live/market_feeds_state.json",
-                                     health=health)
-        market = health.get("market", {})
-        if not health.get("sec_ok") and not health.get("news_ok") and not market.get("ok"):
-            raise RuntimeError("catalyst sources unavailable, coverage UNKNOWN")
-        new = [*new, *new_wide]
-        update(REPO / "data/research/events.sqlite3",
-               [{"id": e.id, **vars(e)} for e in new], utc_now())
-        parts = [f"{len(symbols)} watched + {len(universe)} universe symbols, {len(new)} new events",
-                 f"coverage watch={ {k: v for k, v in health.items() if k != 'market'} }",
-                 f"market ok={market.get('ok')} failed={market.get('failed')} "
-                 f"filings={market.get('sec_filings')} news={market.get('news_items')} "
-                 f"names={market.get('news_symbols')}",
-                 f"{sum(1 for e in new_wide if e.materiality == 'high')} new high market-wide"]
-        # Phone alerts stay on the operator's own names: the wide pass finds
-        # dozens of high events a day, and an alert nobody can read is noise.
-        # The rest is in catalysts.jsonl for the screens and the paper runner.
-        watched = set(symbols)
-        high = [e for e in new if e.materiality == "high" and e.symbol in watched and
-                brief(vars(e), utc_now())["status"] != "REJECTED"]
-        channels = configured_channels()
-        outbox = Outbox(outbox_path)
-        if high and channels:
-            # Queued under a stable id before any send, so a failed push is
-            # retried on the next run instead of lost with the "new" flag.
-            key = hashlib.sha256("|".join(sorted(e.id for e in high)).encode()).hexdigest()[:24]
-            outbox.enqueue(f"catalyst:{key}", "JARVIS catalyst",
-                           f"{len(high)} new material event(s)\n\n{ctx.alert_text(high)}")
+        if not symbols:
+            return "no watchlist (run jarvis xray or jarvis pipeline)"
+        _, new = ctx.collect(layer, get_settings(), symbols, days=2, log=ctx.EventLog(log_path))
+        parts = [f"{len(symbols)} symbols, {len(new)} new events"]
+        high = [e for e in new if e.materiality == "high"]
+        if high and configured_channels():
+            sent = send_all("JARVIS catalyst", ctx.alert_text(high),
+                            summary=f"{len(high)} new material event(s)")
+            parts.append("; ".join(r.render() for r in sent))
         try:
             label_before = json.loads(macro_state.read_text(encoding="utf-8")).get("label")
         except (OSError, ValueError):
@@ -961,189 +870,12 @@ def make_catalyst_job() -> ScheduledJob:
         macro_state.write_text(json.dumps({"label": label, "flags": flags,
                                            "at": utc_now().isoformat(timespec="seconds")}), encoding="utf-8")
         parts.append(f"macro {label}")
-        if label_before and label != label_before and channels:
-            outbox.enqueue(f"macro:{to_et(utc_now()).date()}:{label_before}->{label}",
-                           "JARVIS macro regime",
-                           f"macro regime now {label}\n\n{label_before} -> {label}\n" + "\n".join(flags))
-        if channels:
-            counts = outbox.deliver(outbox_sink)
-            if any(counts.values()):
-                parts.append("alerts " + ", ".join(f"{k}={v}" for k, v in counts.items() if v))
+        if label_before and label != label_before and configured_channels():
+            send_all("JARVIS macro regime", f"{label_before} -> {label}\n" + "\n".join(flags),
+                     summary=f"macro regime now {label}")
         return " | ".join(parts)
 
     return ScheduledJob("catalyst_watch", 600.0, run, market_hours_only=False, cadence=Every(600.0))
-
-
-def make_freshness_job() -> ScheduledJob:
-    """Every ten minutes: is every input the screens and paper runner read current?
-
-    Checks the data itself (newest bars, universe breadth, snapshot ages, the
-    catalyst log, macro, earnings calendar) as well as each job's last success,
-    because a job can succeed while writing nothing. Writes
-    data/live/freshness.json and queues one alert per stale input per day.
-    Never raises: a failing monitor would be disabled after five runs, exactly
-    when it matters. No broker, no order path.
-    """
-    from jarvis.research import freshness
-    from jarvis.research.universe import liquid_names
-
-    def run() -> str:
-        data = REPO / "data"
-        now = utc_now()
-        try:
-            jobs = json.loads(STATE.read_text(encoding="utf-8")).get("jobs", {})
-        except (OSError, ValueError):
-            jobs = {}
-        checks = freshness.check_all(data, now, universe=liquid_names(data), jobs=jobs)
-        out = data / "live/freshness.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(freshness.to_json(checks, now), encoding="utf-8")
-        stale = [c for c in checks if not c.ok]
-        channels = configured_channels()
-        if stale and channels:
-            outbox = Outbox(REPO / "data/live/alert_outbox.sqlite3")
-            day = to_et(now).date().isoformat()
-            for c in stale:
-                outbox.enqueue(f"stale:{day}:{c.name}", "JARVIS stale data", f"{c.name}: {c.detail}")
-            outbox.deliver(outbox_sink)
-        return freshness.summary(checks)[:400]
-
-    return ScheduledJob("data_freshness", 600.0, run, market_hours_only=False, cadence=Every(600.0))
-
-
-def make_flow_job() -> ScheduledJob:
-    """After the close: FINRA short volume, Cboe put/call, options activity.
-
-    Free sources only (jarvis/research/flow.py). Writes data/research/flow/.
-    Research evidence, not an order input: nothing reads these files on the
-    order path until a pre-registered test says they carry information. No
-    broker, no LLM. The first run backfills 30 sessions of FINRA history so
-    the short-ratio z-scores have a baseline.
-    """
-    from jarvis.research import flow
-    from jarvis.research.freshness import last_complete_session
-    from jarvis.research.universe import research_universe
-
-    def run() -> str:
-        import httpx
-
-        data = REPO / "data"
-        root = data / "research/flow"
-        # The newest session whose close has passed, not today's date: a
-        # weekend or holiday catch-up run would otherwise ask FINRA and Cboe
-        # for files that are never published (first run, Sunday 2026-12-13).
-        day = last_complete_session(utc_now())
-        with httpx.Client(timeout=60, headers={"User-Agent": "jarvis-research"}) as client:
-            added = flow.backfill_finra(root, day, 30, http=client)
-            report = flow.collect_daily(root, day, settings=get_settings(),
-                                        names=research_universe(data), http=client, log=lambda _m: None)
-        if not report["ok"]:
-            raise RuntimeError(f"every flow source failed: {report['failed']}")
-        return (f"flow {day}: ok={report['ok']} failed={report['failed']} "
-                f"finra={report.get('finra_symbols')} options={report.get('options_names')} "
-                f"backfilled={added}")
-
-    return ScheduledJob("flow_daily", 0.0, run, cadence=AfterClose(minutes_after=195))
-
-
-def make_volatility_job() -> ScheduledJob:
-    """After the close: per-name volatility and tail estimates (Tsay methods).
-
-    EWMA, GARCH(1,1) 5-day forecast, Yang-Zhang and Parkinson range
-    estimators, ARCH-LM and Ljung-Box tests, and 5-day 1% VaR by four
-    methods, for the top research names. Writes data/research/volatility/.
-    Research only: the registered paper experiment's stops still use the
-    252-day close-to-close figure. Capped at 200 names because jobs share one
-    loop and a GARCH fit takes about 1.5 s.
-    """
-    from jarvis.research import vol_snapshot
-    from jarvis.research.freshness import last_complete_session
-    from jarvis.research.universe import research_universe
-
-    def run() -> str:
-        data = REPO / "data"
-        day = last_complete_session(utc_now())    # name the file after the bars' session
-        report = vol_snapshot.write_snapshot(data / "historical", data / "research/volatility",
-                                             research_universe(data, limit=200), day)
-        if not report["names"]:
-            raise RuntimeError("no volatility estimates written")
-        return (f"volatility {day}: names={report['names']} missing={report['missing']} "
-                f"garch_5d_over_1.5x_252d={report['vol_shift_over_1_5']}")
-
-    return ScheduledJob("volatility_daily", 0.0, run, cadence=AfterClose(minutes_after=210))
-
-
-def make_estimates_job() -> ScheduledJob:
-    """Sample one watchlist name per hour, respecting the shared AV budget."""
-    from jarvis.datalayer import DataLayer
-    from jarvis.research.context import watchlist
-    from jarvis.research.followup import next_symbol, save_estimates
-
-    def run():
-        data = REPO / "data"
-        symbols = watchlist(data)
-        if not symbols:
-            return "UNKNOWN: no watchlist"
-        stack = DataLayer(data, get_settings(), broker=None).stack
-        if not stack.enabled("alphavantage"):
-            raise RuntimeError("UNKNOWN: no Alpha Vantage runtime access")
-        symbol = next_symbol(data / "research/events.sqlite3", symbols, "estimates")
-        rows = stack.estimate_snapshot(symbol)
-        added = save_estimates(data / "research/events.sqlite3", symbol, rows,
-                               utc_now().isoformat(), "Alpha Vantage EARNINGS_ESTIMATES")
-        return f"{symbol}: {len(rows)} periods, changed={added}, current snapshot only"
-
-    return ScheduledJob("watchlist_estimates", 3600, run, cadence=Every(3600))
-
-
-def make_followup_job() -> ScheduledJob:
-    """Reconcile new and previously missing hypothetical returns after daily bars."""
-    from jarvis.research import context as ctx
-    from jarvis.research.followup import daily_bars, update
-
-    def run():
-        data = REPO / "data"
-        now = utc_now()
-        bars = daily_bars(data)
-        events = ctx.EventLog(data / "live/catalysts.jsonl").read()
-        report = update(data / "research/events.sqlite3", events, now, bars)
-        count = reconcile_shadow(ShadowJournal(JOURNAL_DIR), bars, now)
-        return f"{report}, shadow observations {count}, SPY bars {'present' if bars('SPY') else 'UNKNOWN'}"
-
-    return ScheduledJob("research_followup", 0.0, run, cadence=AfterClose(minutes_after=90))
-
-
-def reconcile_shadow(journal, bars, now):
-    """Measure synthetic decisions separately, without simulating a real fill."""
-    import datetime as dt
-
-    from jarvis.research.followup import HORIZONS, VERSION, observation
-
-    rows = journal.read_all()
-    done = {(r["proposal_id"], r.get("held_days")) for r in rows
-            if r.get("kind") == "outcome" and r.get("version") == VERSION}
-    before = len(done)
-    for row in rows:
-        if (row.get("kind") != "decision" or row.get("is_exit") or
-                not row.get("note", "").startswith("scheduled shadow run") or row.get("submission_state") != "NOT_SENT"):
-            continue
-        for h in HORIZONS:
-            key = row["proposal_id"], h
-            if key in done:
-                continue
-            result = observation(dt.datetime.fromisoformat(row["at"]), row["symbol"], bars, h, now)
-            if result is None:
-                continue
-            journal.record_outcome(row["proposal_id"], row["symbol"], row["strategy_id"],
-                                   held_days=h, exit_reason="counterfactual horizon only",
-                                   version=VERSION, counterfactual=result)
-            done.add(key)
-    if len(done) > before:
-        written = {(r["proposal_id"], r.get("held_days")) for r in journal.read_all()
-                   if r.get("kind") == "outcome" and r.get("version") == VERSION}
-        if not done <= written:
-            raise RuntimeError("missing shadow outcome writes")
-    return len(done) - before
 
 
 def make_signal_lab_job() -> ScheduledJob:
@@ -1191,18 +923,11 @@ def build() -> Scheduler:
             make_earnings_job(),
             make_eod_job(),
             make_overnight_job(),
-            make_price_refresh_job(),
             make_shadow_job(),
             make_fundamentals_refresh_job(),
             make_snapshot_job(),
             make_apex_scan_job(),
             make_catalyst_job(),
-            make_freshness_job(),
-            make_flow_job(),
-            make_volatility_job(),
-            make_followup_job(),
-            make_estimates_job(),
-            make_activity_job(),
             make_signal_lab_job(),
         ]
     )

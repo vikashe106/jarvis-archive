@@ -43,10 +43,6 @@ SECRET_FIELDS = (
     "twelvedata_api_key",
     "alpaca_api_key",
     "alpaca_api_secret",
-    "alpaca_paper_api_key",
-    "alpaca_paper_api_secret",
-    "alpaca_paper_control_api_key",
-    "alpaca_paper_control_api_secret",
     "eulerpool_api_key",
     "eodhd_api_key",
     "apex_smtp_password",
@@ -114,18 +110,6 @@ class Settings(BaseSettings):
     webull_paper_endpoint: str | None = None
     #: On a sandbox host, which account class to trade. Exactly one must exist.
     webull_paper_account_class: str = "INDIVIDUAL_CASH"
-
-    # Alpaca PAPER trading (jarvis/providers/broker/alpaca_paper.py). One key
-    # pair per paper account, because each Alpaca paper account has its own
-    # keys and the timing experiment needs two books that never mix: the
-    # "alert" sleeve (enters soon after a signal) and the "control" sleeve
-    # (same signals, entry time randomised). Never a fallback to the
-    # ALPACA_API_* data pair below. The broker only ever talks to Alpaca's
-    # paper host, which is a constant in code, not a setting.
-    alpaca_paper_api_key: SecretStr | None = None
-    alpaca_paper_api_secret: SecretStr | None = None
-    alpaca_paper_control_api_key: SecretStr | None = None
-    alpaca_paper_control_api_secret: SecretStr | None = None
 
     # ---- stacked FREE tiers (jarvis/providers/free_stack.py) ------------
     # Different providers, each on its own free plan, each metered to its own
@@ -307,8 +291,6 @@ class Settings(BaseSettings):
             "webull_app_secret": redact(self.webull_app_secret),
             "webull_paper_app_key": redact(self.webull_paper_app_key),
             "webull_paper_app_secret": redact(self.webull_paper_app_secret),
-            "alpaca_paper_api_key": redact(self.alpaca_paper_api_key),
-            "alpaca_paper_control_api_key": redact(self.alpaca_paper_control_api_key),
             "sec_user_agent": self.sec_user_agent or "<unset>",
             "autonomy_blockers": list(self.autonomy_blockers()),
         }

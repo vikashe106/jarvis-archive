@@ -28,18 +28,19 @@ if str(JARVIS_DIR) not in sys.path:
     sys.path.insert(0, str(JARVIS_DIR))
 
 
-def _load_env(path: Path = JARVIS_DIR / ".jarvis.env") -> None:
-    """Load KEY=VALUE lines from ~/.jarvis.env into os.environ (no dependency).
-    Keeps API keys out of the Desktop config file."""
-    try:
-        for line in path.read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip())
-    except Exception:
-        pass
+def _load_env(paths: tuple[Path, ...] = (JARVIS_DIR / ".jarvis.env", Path.home() / ".jarvis.env")) -> None:
+    """Load KEY=VALUE lines from .jarvis.env (beside this file, then the home directory)
+    into os.environ (no dependency). Keeps API keys out of the Desktop config file."""
+    for path in paths:
+        try:
+            for line in path.read_text().splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip())
+        except Exception:
+            pass
 
 
 _load_env()
@@ -65,10 +66,23 @@ def _safe(fn) -> str:
         return f"⚠ Jarvis tool error: {type(e).__name__}: {e}"
 
 
-WEEKLY_STATE = Path.home() / ".weekly_state.json"
-RESEARCH_LEDGER = JARVIS_DIR.parent / "research_ledger.jsonl"
-if not RESEARCH_LEDGER.is_file():
-    RESEARCH_LEDGER = JARVIS_DIR / "research_ledger.jsonl"
+def _state_file(name: str, *, repo_first: bool = False) -> Path:
+    """First existing of: beside this file (the Mac's flat home folder), the home
+    directory, then the repo root. With repo_first the repo root is tried first. If none
+    exists, the first path, so a "not found" message names a sensible place."""
+    bases = (JARVIS_DIR, Path.home(), JARVIS_DIR.parent)
+    if repo_first:
+        bases = (JARVIS_DIR.parent, JARVIS_DIR, Path.home())
+    for base in bases:
+        if (base / name).exists():
+            return base / name
+    return bases[0] / name
+
+
+WEEKLY_STATE = _state_file(".weekly_state.json")
+# The repo-root ledger is canonical (docs/SYSTEM_MAP.md); a Mac running flat in its home
+# folder has no repo root beside it, so it falls through to its own ledger.
+RESEARCH_LEDGER = _state_file("research_ledger.jsonl", repo_first=True)
 STALE_WARN_HOURS = 24.0
 
 
@@ -158,12 +172,14 @@ def trade_proposal(ticker: str, bankroll: float | None = None,
         import swing_config as scfg
         import trade_proposal as tp
         prof = scfg.SWING_PROFILES.get(profile) if profile else None
+        bk = bankroll if bankroll is not None else tp.live_bankroll()
         cands, bias = sc.scan(watchlist=[ticker.upper().strip()], with_catalysts=1)
         if not cands:
             return f"No usable data for {ticker.upper()} (delisted or thin history)."
-        p, _, _ = tp.assess_candidate(cands[0], bankroll, prof, bias.bias)
-        if bankroll is not None or p.capital_source == "UNKNOWN":
-            return tp.format_proposal(p) + f"\n\n{SAFETY}"
+        ors, cs = tp.assemble_gates(bk, prof, bias.bias)
+        p = tp.build_proposal(cands[0], bankroll=bk, profile=prof,
+                              market_bias_label=bias.bias,
+                              open_risk_state=ors, circuit_state=cs)
         try:
             import swing_journal as sj
             sj.log_proposal(p, catalyst_flags="via Claude Desktop")
@@ -416,46 +432,28 @@ def check_hypothesis(query: str) -> str:
             return "research_ledger.jsonl not found — nothing has been logged yet."
         q = query.lower().strip()
         hits = []
-        corrections = {}
-        affected = set()
-        for number, line in enumerate(RESEARCH_LEDGER.read_text(encoding="utf-8").splitlines(), 1):
-            if not line.strip():
-                continue
+        for line in RESEARCH_LEDGER.read_text().splitlines():
             try:
                 e = json.loads(line)
-            except ValueError:
-                return f"Incomplete ledger at line {number}. Research status UNKNOWN."
-            if e.get("entry_type") == "correction_link":
-                if e.get("corrects"):
-                    corrections[e["corrects"]["line"]] = e["source"]["line"]
-                affected.update(e.get("affected_trials", []))
+            except Exception:
+                continue
             hay = " ".join(str(e.get(k, "")) for k in
-                          ("hypothesis_id", "hypothesis_name", "hypothesis", "strategy_id",
-                           "entry_type", "notes", "affected_trials")).lower()
+                          ("hypothesis_id", "hypothesis_name", "notes")).lower()
             if q in hay:
-                hits.append((number, e, hay))
+                hits.append(e)
         if not hits:
             return (f"No matching research found for '{query}'. Treat this as UNTESTED, "
                     f"not proven — don't assume it works just because nothing rejected it.")
         lines = [f"{len(hits)} matching research-ledger entr{'y' if len(hits)==1 else 'ies'} "
                 f"for '{query}':"]
-        for number, e, hay in hits[-5:]:
-            verdict = e.get("verdict", "no recorded verdict")
-            if number in corrections:
-                verdict = f"SUPERSEDED by entry {corrections[number]}"
-            elif e.get("entry_type") not in ("audit", "correction_link") and any(
-                    h.lower() in hay for h in affected):
-                verdict = "split bias flagged by entry 56, historical verdict withheld"
-            elif "passed_final_exam" in e:
-                verdict = f"historical exam pass={e['passed_final_exam']}"
-            stamp = (e.get("timestamp") or e.get("ts") or "?")[:10]
-            name = e.get("hypothesis") or e.get("hypothesis_name") or e.get("entry_type")
-            lines.append(f"  [#{number} {stamp}] {name} — {verdict}")
-            if "passed_final_exam" in e:
-                lines.append(f"    adopted={e.get('adopted')}, after_cost={e.get('excess_after_cost')}, "
-                             f"p={e.get('p_bootstrap')}, cells_tested={e.get('cells_tested')}")
-            # Historical package notes may include dated personal balances.
-            if e.get("notes") and ("ts" in e or e.get("entry_type") == "correction_link"):
+        for e in hits[-5:]:
+            passed = e.get("passed_final_exam")
+            verdict = "PASSED robustness bar" if passed else "did NOT pass" if passed is not None else "n/a"
+            lines.append(f"  [{e.get('ts', '?')[:10]}] {e.get('hypothesis_name', e.get('hypothesis_id'))}"
+                        f" — {verdict}, adopted={e.get('adopted')}, "
+                        f"after_cost={e.get('excess_after_cost')}, p={e.get('p_bootstrap')}, "
+                        f"cells_tested={e.get('cells_tested')}")
+            if e.get("notes"):
                 lines.append(f"    {e['notes']}")
         return "\n".join(lines)
     return _safe(go)

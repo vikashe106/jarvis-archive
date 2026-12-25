@@ -646,41 +646,6 @@ def controls_view() -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------
-# Map: every wing of JARVIS, from jarvis_map.yaml, checked against the code
-# --------------------------------------------------------------------------
-
-
-def map_view(repo: Path = WORKTREE) -> dict[str, Any]:
-    """The JARVIS map for the Map page: stages, wings, and what the check found.
-
-    Read-only. Built from jarvis_map.yaml by scripts/build_jarvis_map.py, so the
-    page shows the same thing `build_jarvis_map.py --check` prints.
-    """
-    import build_jarvis_map as bjm
-
-    data, report = bjm.build(repo, repo / "jarvis_map.yaml")
-    wings = []
-    for w in data["wings"]:
-        wings.append({
-            "id": w["id"], "name": w["name"], "stage": w["stage"],
-            "status": w["status"], "verdict": w["verdict"],
-            "summary": " ".join(str(w.get("summary", "")).split()),
-            "run": w.get("run", ""), "docs": w.get("docs") or [],
-            "open": w.get("open") or [], "why_new": w.get("why_new", ""),
-            "files": w["_files"], "n_files": w["_n_files"],
-            "last_touched": w["_last_touched"], "tests": w["_tests"],
-            "stale": w["_stale"],
-        })
-    return {
-        "generated": data["_generated"], "updated": str(data.get("updated", "")),
-        "stages": sorted(data["stages"], key=lambda s: s.get("order", 99)),
-        "wings": wings,
-        "errors": report.errors, "warnings": report.warnings,
-        "unmapped": report.unmapped,
-    }
-
-
-# --------------------------------------------------------------------------
 # Research: the registry and the ledger, as the record stands
 # --------------------------------------------------------------------------
 

@@ -196,7 +196,7 @@ class FreeStack:
         data = json.loads(body)
         if isinstance(data, dict) and (data.get("Note") or data.get("Information")
                                        or data.get("status") == "error"):
-            raise ProviderUnavailable(f"{provider}: provider refused request")
+            raise ProviderUnavailable(f"{provider}: {str(data)[:80]}")
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(data), encoding="utf-8")
@@ -280,17 +280,6 @@ class FreeStack:
                  "source": n.get("source", "benzinga"), "summary": (n.get("summary") or "")[:400],
                  "time": _epoch(n.get("created_at")), "symbols": n.get("symbols") or [],
                  "sentiment": None} for n in data.get("news", [])]
-
-    def estimate_snapshot(self, symbol: str) -> list[dict]:
-        """Current vendor snapshot only. No reconstructed historical vintage."""
-        if not self.enabled("alphavantage"):
-            raise ProviderUnavailable("estimates unavailable")
-        url = "https://www.alphavantage.co/query?" + urllib.parse.urlencode(
-            {"function": "EARNINGS_ESTIMATES", "symbol": symbol, "apikey": self.keys["alphavantage"]})
-        data = self._get("alphavantage", url, ttl=0, cache_key=f"estimates:{symbol}")
-        if not isinstance(data, dict) or data.get("symbol") != symbol or not data.get("estimates"):
-            raise ProviderUnavailable("missing or mismatched estimate snapshot")
-        return data["estimates"]
 
     def _av_news(self, symbols: list[str]) -> list[dict[str, Any]]:
         url = ("https://www.alphavantage.co/query?" + urllib.parse.urlencode(

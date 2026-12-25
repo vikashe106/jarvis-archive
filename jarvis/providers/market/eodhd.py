@@ -364,27 +364,6 @@ class EodhdClient(HttpProvider):
         dividends = await self.get_dividends(symbol, start, end)
         return to_store_rows(bars, splits, dividends, since=start)
 
-    async def get_bulk_day(self, day: dt.date) -> list[dict[str, Any]]:
-        """Every US listing's raw bar for `day` (code, OHLC, adjusted_close, volume).
-
-        One request, billed at about 100 credits (measured 2026-12-13). The
-        extended filter's `prev_close` is NOT used: measured the same day, it is
-        returned only when `symbols=` is given (billed per symbol), and it is
-        split-adjusted on an ex-date. Callers wanting the previous close fetch
-        the previous session's bulk day instead. Callers must check `date`.
-        """
-        return await self._list(f"/eod-bulk-last-day/{EXCHANGE}", date=day.isoformat())
-
-    async def get_bulk_actions(
-        self, day: dt.date
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """(splits, dividends) with an ex-date of `day`, US-wide. Two requests."""
-        splits = await self._list(f"/eod-bulk-last-day/{EXCHANGE}", type="splits",
-                                  date=day.isoformat())
-        dividends = await self._list(f"/eod-bulk-last-day/{EXCHANGE}", type="dividends",
-                                     date=day.isoformat())
-        return splits, dividends
-
     async def list_symbols(self, *, delisted: bool = False) -> list[dict[str, Any]]:
         """US listings: `Code`, `Name`, `Exchange`, `Type`, `Isin`, ...
 

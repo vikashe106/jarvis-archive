@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-__all__ = ["GROWTH_GAP_PROMPT", "RISK_RATIO_PROMPT", "HoldingReview", "review", "to_markdown"]
+__all__ = ["HoldingReview", "RISK_RATIO_PROMPT", "GROWTH_GAP_PROMPT", "review", "to_markdown"]
 
 #: A holding carrying this many times its share of the analysed value in risk.
 RISK_RATIO_PROMPT = 1.5
@@ -79,8 +79,6 @@ def review(report: dict[str, Any], *, crosscheck: Any, valuation: Any,
             r.facts.append("a fund: no company filings to check or value")
         else:
             cc = crosscheck(sym)
-            if not isinstance(cc, str) and cc.symbol != sym:
-                cc = "cross-check returned the wrong company"
             if isinstance(cc, str):
                 r.unchecked.append(f"filings: {cc.strip()}")
                 cc = None
@@ -96,8 +94,6 @@ def review(report: dict[str, Any], *, crosscheck: Any, valuation: Any,
                     r.unchecked.append(f"{c.metric} {c.period}: {c.note}" if c.note else
                                        f"{c.metric} {c.period}: DISAGREE")
             vr = valuation(sym)
-            if not isinstance(vr, str) and (vr.symbol != sym or vr.inputs.symbol != sym):
-                vr = "valuation returned the wrong company"
             if isinstance(vr, str):
                 r.unchecked.append(f"valuation: {vr}")
                 vr = None
@@ -149,10 +145,6 @@ def review(report: dict[str, Any], *, crosscheck: Any, valuation: Any,
 
     items.append({"key": "rule.xray_min_obs", "value": float(DEFAULT_MIN_OBS), "unit": "count",
                   "source": "X-ray: fewest daily returns for a risk estimate"})
-    as_of = str(report.get("as_of") or "UNKNOWN")
-    generated = to_markdown(reviews, "{EVIDENCE}", account="****0000", as_of=as_of,
-                            total=report.get("total_value"))
-    note.bind_report(evidence, generated, as_of=as_of)
     return reviews, evidence
 
 

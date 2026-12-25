@@ -219,7 +219,7 @@ def run(notify: bool = False) -> list[dict]:
     import swing_journal as sj
     import trade_proposal as tp
     cands, bias = sc.scan(with_catalysts=4)
-    ors = orisk.from_journal_taken(tp.live_bankroll() or 0.0)
+    ors = orisk.from_journal_taken(tp.live_bankroll())
     jdf = sj.load_journal()
     pending = 0 if jdf.empty else len(jdf)
     alerts = detect(cands, bias.bias, ors, pending)

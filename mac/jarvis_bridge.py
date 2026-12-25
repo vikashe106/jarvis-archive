@@ -125,24 +125,39 @@ def sec_overlay(ticker: str) -> dict | None:
         return None
 
 
-def real_book(max_age_days: float | None = None, broker: str = "Robinhood", path=None,
-              account: str = "0001") -> dict | None:
-    """One manual account, capped by the hard portfolio freshness limit."""
-    if broker != "Robinhood":
-        return None
+def real_book(max_age_days: float = 3.0, broker: str = "Robinhood", path=None) -> dict | None:
+    """The real book `jarvis xray` last wrote (data/real/book.json), read-only.
+
+    Returns {"bankroll", "positions": [{ticker, shares, average_cost, price}],
+    "source"} for the `broker`'s accounts, or None when the file is missing or
+    older than `max_age_days` -- a stale book would size against positions
+    that may no longer exist, which is worse than the caller's own default
+    because it looks real. Robinhood only by default: that is the account the
+    swing tools trade by hand; other accounts are separate books.
+    """
+    import datetime as _dt
+    import json as _json
+
+    path = Path(path) if path else _REPO / "data" / "real" / "book.json"
     try:
-        if str(_REPO) not in sys.path:
-            sys.path.append(str(_REPO))
-        from jarvis.portfolio.capital import read_account
-        path = Path(path) if path else _REPO / "data" / "real" / "book.json"
-        a = read_account(path, suffix=account,
-                         max_age=max_age_days * 86400 if max_age_days is not None else None)
-        if a is None:
+        raw = _json.loads(path.read_text(encoding="utf-8"))
+        written = _dt.datetime.fromisoformat(raw["written"])
+        age = (_dt.datetime.now(_dt.timezone.utc) - written).total_seconds() / 86400
+        if age > max_age_days:
             return None
-        positions = [{"ticker": p["symbol"], "shares": float(p["quantity"]),
-                      "average_cost": p.get("average_cost"), "price": p["price"]}
-                     for p in a["positions"]]
-        return {"bankroll": float(a["reported_value"]), "positions": positions,
-                "source": f"Robinhood {a['number']} via jarvis xray, as of {a['as_of']}"}
+        accounts = [a for a in raw.get("accounts", []) if a.get("broker") == broker]
+        if not accounts:
+            return None
+        positions = []
+        for a in accounts:
+            for p in a.get("positions", []):
+                if p.get("quantity"):
+                    positions.append({"ticker": p["symbol"], "shares": float(p["quantity"]),
+                                      "average_cost": p.get("average_cost"),
+                                      "price": p.get("price")})
+        bankroll = sum(float(a.get("total_value") or 0) for a in accounts)
+        names = ", ".join(f"{a['broker']} {a['number']}" for a in accounts)
+        return {"bankroll": bankroll, "positions": positions,
+                "source": f"jarvis xray book ({names}), written {raw['written']}"}
     except Exception:
         return None

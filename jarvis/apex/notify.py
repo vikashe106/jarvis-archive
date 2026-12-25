@@ -211,24 +211,3 @@ def send_all(title: str, body: str, *, summary: str | None = None) -> list[Notif
         send_ntfy(title, detail),
         send_email(title, body),
     ]
-
-
-def outbox_sink(title: str, body: str) -> NotifyResult:
-    """Adapt `send_all` to `jarvis.alerting.outbox` delivery semantics.
-
-    Any channel delivered -> sent. Every failure happened before a request
-    left this machine (a channel not configured, or a URLError, which urllib
-    raises for DNS, refused and connect-timeout failures) -> a definite failure
-    the outbox may retry. Anything else (a read timeout after the POST, an
-    SMTP error mid-session) may have been delivered, so it raises and the
-    outbox records UNKNOWN instead of resending.
-    """
-    lead, _, rest = body.partition("\n\n")
-    results = send_all(title, rest or lead, summary=lead if rest else None)
-    detail = "; ".join(r.render() for r in results)
-    if any(r.sent for r in results):
-        return NotifyResult("outbox", True, detail)
-    definite = {"URLError", "ConnectionRefusedError", "gaierror"}
-    if all(r.detail.endswith("not set") or r.detail in definite for r in results):
-        return NotifyResult("outbox", False, detail)
-    raise RuntimeError("delivery outcome unknown")

@@ -548,7 +548,7 @@ def _print_sized_book(ranked, volatility, prices, *, capital: float, top: int) -
         if levels is None:
             continue
         risk_size = risk_scaled_size(capital, levels.stop_pct)
-        _daily, gap_note = gap_exposure(levels.stop_pct, position.volatility)
+        daily, gap_note = gap_exposure(levels.stop_pct, position.volatility)
         shares = position.notional_usd / float(entry) if entry else 0.0
 
         if entry:
@@ -798,12 +798,12 @@ def cmd_note(args: argparse.Namespace) -> int:
         print(_banner(f"Fabrication check: {target.name}"))
         print(f"  evidence      {ev_path} ({len(evidence['items'])} figures)")
         print(f"  numbers       {checked} checked, {len(findings)} unsupported")
-        print(f"  exemptions   {exempt} (mark individual claims explicitly)")
+        print(f"  exempt lines  {exempt} (marked ASSUMPTION / UNVERIFIED / UNKNOWN)")
         for f in findings:
-            print(f"\n  line {f.line}: unsupported claim or changed evidence {f.token!r}")
+            print(f"\n  line {f.line}: {f.token!r} is not a rounding of any evidence value")
             print(f"    {f.text[:160]}")
-        print("\n  PASS: checked claims match the bundle. Legacy evidence may lack provenance." if not findings
-              else "\n  FAIL: verify each claim and its binding to the evidence")
+        print("\n  PASS: every number traces to the evidence" if not findings
+              else "\n  FAIL: source each number above, put it in the evidence, or mark the line")
         return 0 if not findings else 1
 
     # --- new
@@ -826,34 +826,31 @@ def cmd_note(args: argparse.Namespace) -> int:
         print(valuation)
         return 1
 
-    # Never resurrect a sold position by searching progressively older reports.
+    # The position, if held, from the newest X-ray report that has it.
     position = None
     for path in sorted((data / "research").glob("xray*.json"), key=lambda p: p.stat().st_mtime,
                        reverse=True):
         try:
             report = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            break
-        if report.get("as_of") != dt.date.today().isoformat():
-            break
+            continue
         row = next((h for h in report.get("holdings", []) if h.get("symbol") == symbol), None)
         if row:
             position = {**row, "_source": f"jarvis xray, as of {report.get('as_of')} ({path.name})"}
-        break
+            break
 
     today = dt.date.today().isoformat()
     evidence = note.build_evidence(symbol, valuation=valuation, crosscheck=cross, position=position)
     if position is None:
-        evidence["not_checked"].append("position UNKNOWN: no current X-ray evidence for this symbol")
-        note.bind_evidence(evidence, as_of=today)
+        evidence["not_checked"].append("position: no X-ray report holds this symbol")
     out_dir = Path(args.out) if args.out else data / "research/notes"
     ev_path = out_dir / f"{symbol}_{today}.evidence.json"
     md_path = out_dir / f"{symbol}_{today}.md"
+    note.write_bundle(evidence, ev_path)
     if md_path.exists() and not args.force:
         print(f"{md_path} exists; it may hold your writing. Pass --force to replace it.")
-        print(f"existing evidence preserved: {ev_path}")
+        print(f"evidence refreshed: {ev_path}")
         return 1
-    note.write_bundle(evidence, ev_path)
     md_path.write_text(note.skeleton(evidence, ev_path.name, title_date=today), encoding="utf-8")
     findings, checked, _ = note.check(md_path.read_text(encoding="utf-8"), evidence)
     print(f"note      {md_path}")
@@ -1012,12 +1009,6 @@ def cmd_screen(args: argparse.Namespace) -> int:
     pick = scr[scr.ai_tech] if args.tech else scr[~scr.ai_tech] if args.non_tech else scr
     pick = pick[pick.dollar_vol_m >= args.min_dollar_vol]
     print(_banner(f"Factor screen: {len(scr)} names pass the universe rules"))
-    from jarvis.research import unified_universe as _uu
-
-    _cov = _uu.coverage({str(s).upper().replace(".", "-") for s in snap["symbol"]})
-    if _cov["total"]:
-        print(f"Shared universe: {_cov['total']} names in scope, {_cov['screenable']} have data here, "
-              f"{len(_cov['missing'])} need a price backfill before they can be screened.")
     cols = ["sector", "composite", "q", "v", "m", "lb", "mom_12_1", "beta", "vol", "dd_52w", "above_sma200"]
     if not args.deep:
         print(pick[cols].head(args.top).round(2).to_string())
@@ -1100,24 +1091,22 @@ def cmd_context(args: argparse.Namespace) -> int:
 
     layer = _layer(args)
     log = ctx.EventLog(layer.data / "live/catalysts.jsonl")
-    from jarvis.research import followup
-
-    if getattr(args, "briefs", False):
-        print(followup.review(layer.data / "research/events.sqlite3"))
-        return 0
     if args.learn:
         events = log.read()
         print(_banner(f"What logged events led to: {len(events)} events"))
 
-        rows = ctx.learn(events, followup.daily_bars(layer.data))
+        def closes(sym):
+            p = layer.closes(sym, broker=False)
+            return p.series if p.known else None
+
+        rows = ctx.learn(events, closes)
         if not rows:
             print("  nothing old enough to measure yet; events need at least one later session")
         for r in rows:
-            stats = (f"mean excess {r.mean_excess:+.2%}, hit rate {r.hit_rate:.0%}" if r.mean_excess is not None else "")
-            if r.ci95 is not None:
-                stats += f", 95% block interval {r.ci95[0]:+.2%} to {r.ci95[1]:+.2%}"
+            stats = (f"mean excess {r.mean_excess:+.2%}, hit rate {r.hit_rate:.0%}, 95% CI "
+                     f"{r.ci95[0]:+.2%} to {r.ci95[1]:+.2%}" if r.mean_excess is not None else "")
             print(f"  {r.kind:<26}{r.direction:<10}{r.horizon:>3}d  n={r.n:<5}{stats}  {r.note}")
-        print("\nSPY excess from next US session close, less 21.6 bp modeled round trip. Pre-tax. Below 30 observations: no statistics.")
+        print("\nExcess over SPY from the first close after JARVIS saw the event. Below 30 events: no statistics.")
         return 0
     if not args.no_macro:
         panel = ctx.macro_panel(layer.stack, today=layer.today)
@@ -1140,9 +1129,9 @@ def cmd_context(args: argparse.Namespace) -> int:
     for e in sorted(events, key=lambda e: (order[e.materiality], e.symbol, e.time), reverse=False):
         if e.materiality == "low" and not args.all:
             continue
-        tag = "FILED" if e.kind.startswith("filing") else "UNVERIFIED"
+        tag = "FILED" if e.kind.startswith("filing") else ("CONFIRMED" if e.confirmed else "UNVERIFIED")
         print(f"  {e.symbol:<6}{e.materiality:<7}{tag:<11}{e.direction:<9}{e.time[:16].replace('T', ' ')}  {e.title[:100]}")
-    print("\nHeadlines remain unverified. A nearby filing is a lead for review.")
+    print("\nHeadlines are claims: CONFIRMED means an 8-K with a matching item was filed within a day.")
     return 0
 
 
@@ -1284,7 +1273,6 @@ def cmd_xray(args: argparse.Namespace) -> int:
                 [HoldingInput(h.symbol, h.quantity, h.last_price) for h in account.holdings],
                 account.cash,
                 pd.DataFrame(closes),
-                reported_value=account.reported_value, other=account.other,
                 benchmark=args.benchmark,
                 references=refs,
                 sectors=sectors,
@@ -1305,6 +1293,14 @@ def cmd_xray(args: argparse.Namespace) -> int:
             print(f"refused: {exc}")
             exit_code = 2
             continue
+        if account.reported_value is not None:
+            gap = report.total_value - account.reported_value
+            report.notes.append(
+                f"{account.broker} reports ${account.reported_value:,.2f}"
+                + (" (at the export's prices)" if account.broker == "Fidelity" else "")
+                + "; this report values the "
+                f"holdings at the last stored close (difference ${gap:+,.2f})."
+            )
         print(report.render())
         # The latest report per account is always kept: `jarvis note` and
         # `jarvis holdings` read position size and risk share from it.
@@ -1318,7 +1314,7 @@ def cmd_xray(args: argparse.Namespace) -> int:
         book.append({
             "broker": account.broker, "name": account.name, "number": account.number,
             "as_of": account.as_of, "cash": account.cash, "total_value": report.total_value,
-            "reported_value": account.reported_value, "other": account.other,
+            "reported_value": account.reported_value,
             "positions": [
                 {"symbol": h.symbol, "quantity": h.quantity, "average_cost": costs.get(h.symbol),
                  "price": h.price, "price_source": h.price_source, "value": h.value,
@@ -1549,7 +1545,6 @@ def build_parser() -> argparse.ArgumentParser:
     cx.add_argument("--days", type=int, default=7)
     cx.add_argument("--no-macro", action="store_true")
     cx.add_argument("--all", action="store_true", help="include low-materiality events")
-    cx.add_argument("--briefs", action="store_true", help="recent evidence, estimates and outcomes")
     cx.add_argument("--learn", action="store_true", help="forward returns after each logged event type")
     cx.add_argument("--data", default="")
     cx.set_defaults(func=cmd_context)

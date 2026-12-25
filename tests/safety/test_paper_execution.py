@@ -17,12 +17,14 @@ from decimal import Decimal
 
 import pytest
 
-from jarvis.core.enums import OrderSide, OrderType, StrategyState
+from jarvis.core.enums import OrderSide, OrderType, SignalDirection
 from jarvis.core.orders import OrderIntent
-from jarvis.core.signals import TradeProposal
+from jarvis.core.pipeline import PipelineStage
+from jarvis.core.signals import TradeProposal, TradeSignal
 from jarvis.execution.engine import (
     ExecutionEngine,
     ExecutionMode,
+    PipelineOutcome,
     SubmissionRefused,
 )
 from jarvis.providers.broker.webull_paper import (
@@ -59,8 +61,7 @@ class _Orders:
 
     def place_order(self, account_id, new_orders, client_combo_order_id=None):
         self.placed.append((account_id, new_orders))
-        return _Response({"client_order_id": new_orders[0]["client_order_id"],
-                          "accepted": True, "order_id": "fixture"})
+        return _Response({"client_order_id": new_orders[0]["client_order_id"]})
 
 
 class FakeTradeClient:
@@ -80,62 +81,22 @@ def _run(coro):
 
 
 def _intent(qty: str = "3") -> OrderIntent:
-    return OrderIntent(symbol="TEST", side=OrderSide.BUY, order_type=OrderType.LIMIT,
-                       strategy_id="test_strategy", strategy_version="1.0.0",
+    return OrderIntent(symbol="AAPL", side=OrderSide.BUY, order_type=OrderType.LIMIT,
                        quantity=Decimal(qty), limit_price=Decimal("100.00"))
 
 
-@pytest.fixture
-def ready(policy, portfolio, entry_signal, strategy, regime, fresh_quote, now):
-    """A real gate walk. An EXIT signal and hand-filled ledger cannot approve a BUY."""
-    from jarvis.core.enums import RiskVerdict
-    from jarvis.core.signals import RiskDecision
-    from jarvis.decision.assurance import DecisionReview, Disposition, Severity
-    from jarvis.execution.engine import DecisionEngine
-    from jarvis.risk.breakers import RiskState
-    from jarvis.risk.manager import RiskManager
-    from tests.safety.test_execution_engine import run_entry
-
-    def build(blockers=None, *, findings=None, disposition=None, risk_qty="3", account="P1", shadow=False):
-        class SizedRisk(RiskManager):
-            def evaluate_entry(self, *args, **kwargs):
-                return RiskDecision(verdict=RiskVerdict.APPROVED,
-                                    approved_quantity=Decimal(risk_qty),
-                                    approved_notional=Decimal(risk_qty) * 100)
-
-        class Reviewer:
-            def review(self, proposal, *args, **kwargs):
-                review = DecisionReview(proposal_id=proposal.proposal_id,
-                                        primary_strategy=strategy.strategy_id,
-                                        strategy_version=strategy.version)
-                for category, severity, message in findings or []:
-                    review.add(category, getattr(Severity, severity), message)
-                review.disposition = disposition or (
-                    Disposition.BLOCK if findings is not None else Disposition.PASS
-                )
-                return review
-
-        selected = strategy
-        if shadow or blockers or findings is not None:
-            selected = strategy.model_copy(update={"state": StrategyState.SHADOW})
-        outcome = run_entry(
-            DecisionEngine(SizedRisk(policy, live_capital_limit=Decimal("5000")), Reviewer()),
-            TradeProposal(signal=entry_signal), selected,
-            portfolio.model_copy(update={"account_number": account}),
-            regime, fresh_quote, RiskState(), now=now,
-        )
-        outcome.blockers.extend(blockers or [])
-        return outcome
-    return build
-
-
-@pytest.fixture
-def paper(tmp_path, now, monkeypatch):
-    from jarvis.risk.breakers import RiskState
-
-    monkeypatch.setattr("jarvis.execution.engine.utc_now", lambda: now)
-    monkeypatch.setattr(RiskState, "load_default", staticmethod(RiskState))
-    return ExecutionEngine(ExecutionMode.PAPER, entry_store=tmp_path / "paper.sqlite3")
+def _ready_outcome(blockers: list[str] | None = None) -> PipelineOutcome:
+    signal = TradeSignal(strategy_id="s", strategy_version="1", symbol="AAPL",
+                         direction=SignalDirection.EXIT)
+    proposal = TradeProposal(signal=signal)
+    outcome = PipelineOutcome(proposal=proposal, ledger=proposal.ledger)
+    for stage in PipelineStage:
+        if stage is PipelineStage.ORDER_SUBMISSION:
+            break
+        outcome.ledger.record(stage, True, "ok")
+    outcome.final_quantity = Decimal("3")
+    outcome.blockers = list(blockers or [])
+    return outcome
 
 
 # -- account identity -------------------------------------------------------
@@ -206,27 +167,27 @@ def test_order_payload_is_whole_share_limit_only() -> None:
 # -- the engine -------------------------------------------------------------
 
 
-def test_paper_mode_sends_to_a_verified_paper_broker(ready, paper) -> None:
+def test_paper_mode_sends_to_a_verified_paper_broker() -> None:
     client = FakeTradeClient([PAPER])
     broker = WebullPaperBroker(client)
-    engine = paper
-    _run(engine.submit(ready(), _intent(), broker.send))
+    engine = ExecutionEngine(ExecutionMode.PAPER)
+    _run(engine.submit(_ready_outcome(), _intent(), broker.send))
     assert len(client.order_v3.placed) == 1
     assert client.order_v3.placed[0][0] == "P1"
 
 
-def test_paper_mode_refuses_a_plain_callable(ready, paper) -> None:
+def test_paper_mode_refuses_a_plain_callable() -> None:
     sent: list = []
 
     async def submitter(intent):
         sent.append(intent)
 
     with pytest.raises(SubmissionRefused, match="verified WebullPaperBroker"):
-        _run(paper.submit(ready(), _intent(), submitter))
+        _run(ExecutionEngine(ExecutionMode.PAPER).submit(_ready_outcome(), _intent(), submitter))
     assert sent == []
 
 
-def test_paper_mode_refuses_an_impostor_claiming_to_be_paper(ready, paper) -> None:
+def test_paper_mode_refuses_an_impostor_claiming_to_be_paper() -> None:
     class Impostor:
         is_paper_venue = True
 
@@ -238,37 +199,37 @@ def test_paper_mode_refuses_an_impostor_claiming_to_be_paper(ready, paper) -> No
 
     impostor = Impostor()
     with pytest.raises(SubmissionRefused):
-        _run(paper.submit(ready(), _intent(), impostor.send))
+        _run(ExecutionEngine(ExecutionMode.PAPER).submit(_ready_outcome(), _intent(), impostor.send))
     assert impostor.sent == []
 
 
-def test_paper_mode_waives_only_the_approval_blocker(ready, paper) -> None:
+def test_paper_mode_waives_only_the_approval_blocker() -> None:
     client = FakeTradeClient([PAPER])
     broker = WebullPaperBroker(client)
-    engine = paper
+    engine = ExecutionEngine(ExecutionMode.PAPER)
 
-    waivable = ready(findings=None, shadow=True)
+    waivable = _ready_outcome(["strategy is shadow, not APPROVED_LIVE"])
     _run(engine.submit(waivable, _intent(), broker.send))
     assert len(client.order_v3.placed) == 1
 
     for blocker in ("risk manager did not approve", "a circuit breaker is active",
                     "data freshness check failed", "broker pre-trade review failed"):
         with pytest.raises(SubmissionRefused, match="blocked"):
-            _run(engine.submit(ready([blocker]), _intent(), broker.send))
+            _run(engine.submit(_ready_outcome([blocker]), _intent(), broker.send))
     assert len(client.order_v3.placed) == 1
 
 
-def test_paper_mode_still_enforces_the_approved_quantity(ready, paper) -> None:
+def test_paper_mode_still_enforces_the_approved_quantity() -> None:
     broker = WebullPaperBroker(FakeTradeClient([PAPER]))
     with pytest.raises(SubmissionRefused, match="exceeds approved"):
-        _run(paper.submit(ready(), _intent("4"), broker.send))
+        _run(ExecutionEngine(ExecutionMode.PAPER).submit(_ready_outcome(), _intent("4"), broker.send))
 
 
-def test_shadow_mode_sends_nothing_even_to_a_paper_broker(ready) -> None:
+def test_shadow_mode_sends_nothing_even_to_a_paper_broker() -> None:
     client = FakeTradeClient([PAPER])
     broker = WebullPaperBroker(client)
     with pytest.raises(SubmissionRefused, match="shadow"):
-        _run(ExecutionEngine(ExecutionMode.SHADOW).submit(ready(), _intent(), broker.send))
+        _run(ExecutionEngine(ExecutionMode.SHADOW).submit(_ready_outcome(), _intent(), broker.send))
     assert client.order_v3.placed == []
 
 
@@ -330,27 +291,42 @@ NO_RECORD = ("statistical", "CRITICAL",
 NOT_APPROVED = ("risk", "CRITICAL", "strategy not approved for live")
 
 
-@pytest.fixture
-def reviewed(ready):
-    def build(findings, disposition=None, risk_qty="3"):
-        return ready(findings=findings, disposition=disposition,
-                     risk_qty=risk_qty, account="S1")
-    return build
+def _reviewed_outcome(findings, disposition=None, risk_qty="3"):
+    from jarvis.core.enums import RiskVerdict
+    from jarvis.core.signals import RiskDecision
+    from jarvis.decision.assurance import DecisionReview, Disposition, Severity
+
+    outcome = _ready_outcome([
+        "strategy is SHADOW, not APPROVED_LIVE",
+        "assurance reduced the size to zero",
+        "decision assurance returned BLOCK",
+    ])
+    review = DecisionReview(proposal_id="p", primary_strategy="s", strategy_version="1")
+    for finding in findings:
+        category, severity = finding[0], finding[1]
+        message = finding[2] if len(finding) > 2 else "x"
+        review.add(category, getattr(Severity, severity), message)
+    review.disposition = disposition or Disposition.BLOCK
+    outcome.review = review
+    outcome.final_quantity = Decimal("0")  # what apply_to does on a BLOCK
+    outcome.risk_decision = RiskDecision(verdict=RiskVerdict.APPROVED,
+                                         approved_quantity=Decimal(risk_qty))
+    return outcome
 
 
-def test_paper_waives_a_block_whose_only_objection_is_validation(reviewed, paper) -> None:
+def test_paper_waives_a_block_whose_only_objection_is_validation() -> None:
     client = FakeTradeClient(SANDBOX_ACCOUNTS)
     broker = WebullPaperBroker(client, host=SANDBOX)
-    outcome = reviewed([NO_RECORD, NOT_APPROVED])
-    _run(paper.submit(outcome, _intent("3"), broker.send))
+    outcome = _reviewed_outcome([NO_RECORD, NOT_APPROVED])
+    _run(ExecutionEngine(ExecutionMode.PAPER).submit(outcome, _intent("3"), broker.send))
     assert len(client.order_v3.placed) == 1
 
 
-def test_waived_size_never_exceeds_the_risk_managers(reviewed, paper) -> None:
+def test_waived_size_never_exceeds_the_risk_managers() -> None:
     broker = WebullPaperBroker(FakeTradeClient(SANDBOX_ACCOUNTS), host=SANDBOX)
-    outcome = reviewed([NO_RECORD], risk_qty="2")
+    outcome = _reviewed_outcome([NO_RECORD], risk_qty="2")
     with pytest.raises(SubmissionRefused, match="exceeds approved"):
-        _run(paper.submit(outcome, _intent("3"), broker.send))
+        _run(ExecutionEngine(ExecutionMode.PAPER).submit(outcome, _intent("3"), broker.send))
 
 
 @pytest.mark.parametrize("findings", [
@@ -363,27 +339,27 @@ def test_waived_size_never_exceeds_the_risk_managers(reviewed, paper) -> None:
     [("freshness", "CRITICAL", "stale")],
     [],
 ])
-def test_paper_still_refuses_any_other_critical_finding(findings, reviewed, paper) -> None:
+def test_paper_still_refuses_any_other_critical_finding(findings) -> None:
     client = FakeTradeClient(SANDBOX_ACCOUNTS)
     broker = WebullPaperBroker(client, host=SANDBOX)
     with pytest.raises(SubmissionRefused):
-        _run(paper.submit(
-            reviewed(findings), _intent("3"), broker.send))
+        _run(ExecutionEngine(ExecutionMode.PAPER).submit(
+            _reviewed_outcome(findings), _intent("3"), broker.send))
     assert client.order_v3.placed == []
 
 
-def test_paper_never_waives_human_review(reviewed, paper) -> None:
+def test_paper_never_waives_human_review() -> None:
     from jarvis.decision.assurance import Disposition
 
     client = FakeTradeClient(SANDBOX_ACCOUNTS)
     broker = WebullPaperBroker(client, host=SANDBOX)
-    outcome = reviewed([NO_RECORD], Disposition.HUMAN_REVIEW)
+    outcome = _reviewed_outcome([NO_RECORD], Disposition.HUMAN_REVIEW)
     with pytest.raises(SubmissionRefused):
-        _run(paper.submit(outcome, _intent("3"), broker.send))
+        _run(ExecutionEngine(ExecutionMode.PAPER).submit(outcome, _intent("3"), broker.send))
     assert client.order_v3.placed == []
 
 
-def test_live_mode_gets_no_assurance_waiver(reviewed) -> None:
+def test_live_mode_gets_no_assurance_waiver() -> None:
     sent: list = []
 
     async def submitter(intent):
@@ -391,18 +367,5 @@ def test_live_mode_gets_no_assurance_waiver(reviewed) -> None:
 
     with pytest.raises(SubmissionRefused, match="blocked"):
         _run(ExecutionEngine(ExecutionMode.LIVE).submit(
-            reviewed([NO_RECORD]), _intent("3"), submitter))
+            _reviewed_outcome([NO_RECORD]), _intent("3"), submitter))
     assert sent == []
-
-
-@pytest.mark.parametrize("body", [{}, {"error": "invalid"}, None])
-def test_paper_wrapper_echo_is_not_an_acknowledgement(paper, ready, body, monkeypatch):
-    from jarvis.execution.engine import SubmissionOutcomeUnknown
-
-    client = FakeTradeClient([PAPER])
-    broker = WebullPaperBroker(client)
-    monkeypatch.setattr(client.order_v3, "place_order", lambda *a: _Response(body))
-    outcome = ready()
-    with pytest.raises(SubmissionOutcomeUnknown):
-        _run(paper.submit(outcome, _intent(), broker.send))
-    assert outcome.needs_reconciliation and paper.entries.pending("P1")

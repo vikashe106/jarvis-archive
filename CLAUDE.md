@@ -307,13 +307,6 @@ creates a new version** and does not inherit the approved track record.
   (or `screen --deep`), then `value`, `fundamentals`, `benford`, news and macro
   on the names that matter. Never answer from memory or from an earlier run's
   tables.
-- **The `fsi-*` skills are part of that process.** `.claude/skills/fsi-*` are
-  Anthropic's financial-services workflows (earnings preview and analysis,
-  thesis tracker, comps, DCF, initiation, morning note, catalysts, rebalance,
-  tax-loss harvesting), adapted by `scripts/install_fsi_skills.py`: data comes
-  from JARVIS's own tools, ratings and price targets are replaced by the
-  evidence verdict and the reverse DCF, and the output goes through `jarvis
-  note`. `jarvis-screen` step 6 says which one applies when.
 - **A written research note on a security goes through `jarvis note`.** `note new
   SYMBOL` builds the evidence file and the tables; Thesis and Risks are written
   by hand from those tables; `note check FILE` must PASS before the note is
@@ -378,20 +371,7 @@ creates a new version** and does not inherit the approved track record.
 (sign-flip, random selection, random timing, contribution concentration) ·
 `calibration` (Platt, isotonic, ECE, Brier, reliability curves) · `conformal`
 (split, adaptive, Mondrian classification sets) · `regime_conditional`
-(trailing-quantile regimes, block placebo, per-regime intervals) · `volatility`
-(from Tsay, *Analysis of Financial Time Series*: Ljung-Box, ARCH-LM, EWMA,
-GARCH(1,1) with mean-reverting k-day forecasts, Parkinson / Garman-Klass /
-Rogers-Satchell / Yang-Zhang range estimators, Roll spread, VaR by four methods
-reported as a range).
-
-Two lessons from Tsay now apply everywhere. Returns are uncorrelated but not
-independent: volatility clusters, so a one-year equal-weight vol reacts to a
-regime change months late. And the square-root-of-time rule holds only for a
-zero-mean IGARCH; for a multi-day horizon, sum the GARCH forecasts. Read OHLC
-with `adjustment="split", adjust_ohlc=True` and use `adj_close`: the raw `close`
-across a split is a fictitious -90% day. The nightly `volatility_daily` job
-writes `data/research/volatility/`; it is research only, and the registered
-paper experiment keeps its 252-day stops.
+(trailing-quantile regimes, block placebo, per-regime intervals).
 
 All assume dependent data, because financial returns are. Unit-tested against
 synthetic data with known answers.
@@ -439,7 +419,9 @@ cd C:\Users\you\jarvis
 read-only tools (`mcp__jarvis__xray`, `holdings`, `fundamentals`, `value`, `benford`,
 `evaluate_stock`, `screen`, `optimize`, `pipeline_latest`, `pipeline_run`,
 `pipeline_status`, `context`, `context_learn`, `recent_catalysts`, `note_new`,
-`note_check`, `refdata_status`, `status`), registered for every Claude Code session in
+`note_check`, `refdata_status`, `status`) plus the Mac stack's 16 research tools
+(`market_regime`, `scan_market`, `swing_proposal`, `stress_test_portfolio`, and others; see
+`docs/MCP_SETUP.md`), 34 in all, registered for every Claude Code session in
 this folder by `.mcp.json`. Prefer the tools over shell commands when they are
 available. There is no order, cancel or broker-write tool, and
 `tests/safety/test_mcp_server_readonly.py` keeps it that way.

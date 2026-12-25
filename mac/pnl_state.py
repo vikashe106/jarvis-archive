@@ -1,8 +1,9 @@
 """
-Account P&L state for the circuit-breaker.
+Account P&L state — the real-equity feed for the circuit-breaker and the live
+bankroll.
 
 Writes ~/.swing_pnl_state.json with:
-  current_equity     -> loss monitoring only, never proposal sizing
+  current_equity     -> trade_proposal.live_bankroll (no more phantom $10k)
   day_start_equity / week_start_equity / peak_equity
                      -> circuit_breaker.from_state (daily/weekly loss, drawdown)
 

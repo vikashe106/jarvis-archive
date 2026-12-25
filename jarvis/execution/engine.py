@@ -40,18 +40,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
 
-from jarvis.config import Settings
-from jarvis.core.clock import current_session, utc_now
-from jarvis.core.enums import (
-    MarketSession,
-    OrderSide,
-    OrderType,
-    StrategyState,
-    TradingMode,
-)
+from jarvis.core.clock import utc_now
+from jarvis.core.enums import StrategyState
 from jarvis.core.market import PriceBook, Quote, Tradability
 from jarvis.core.orders import OrderIntent
 from jarvis.core.pipeline import GateLedger, PipelineStage
@@ -68,9 +60,6 @@ from jarvis.decision.assurance import (
     unavailable_review,
 )
 from jarvis.decision.confidence import ConfidenceEngine, ConfidenceEstimate
-from jarvis.execution.entry_store import EntryStore
-from jarvis.portfolio.protection import response_rows, select_account
-from jarvis.providers.broker.adapter import RobinhoodBroker
 from jarvis.providers.broker.earnings import EarningsCalendar
 from jarvis.risk.breakers import RiskState
 from jarvis.risk.manager import RiskManager
@@ -87,8 +76,7 @@ __all__ = [
 class ExecutionMode(StrEnum):
     SHADOW = "shadow"
     LIVE = "live"
-    #: Orders go to a verified PAPER account (Webull or Alpaca, the closed
-    #: list in jarvis/providers/broker/paper_venues.py) and nowhere else. See
+    #: Orders go to a verified Webull PAPER account and nowhere else. See
     #: `ExecutionEngine.submit` for the two things this mode relaxes and the
     #: one thing it adds.
     PAPER = "paper"
@@ -159,39 +147,6 @@ class SubmissionOutcomeUnknown(RuntimeError):
     """
 
 
-@dataclass(frozen=True, slots=True)
-class _EntryWindow:
-    """The earliest data deadline wins. Breakers remain live until dispatch."""
-
-    evaluated: dt.datetime
-    expires: dt.datetime
-    state: RiskState
-    manager: RiskManager
-
-    def check(self, session: MarketSession) -> None:
-        persisted = RiskState.load_default()
-        now = utc_now()
-        if not self.evaluated <= now <= self.expires:
-            raise SubmissionRefused("entry approval expired or clock moved backwards")
-        if any(state.new_risk_blocked(now)
-               for state in (self.state, self.manager.state, persisted)):
-            raise SubmissionRefused("circuit breaker active at submission")
-        if current_session(now) is not session or self.manager._session_blackout(now):
-            raise SubmissionRefused("entry session no longer available")
-
-
-@dataclass(frozen=True, slots=True)
-class _Approval:
-    """Snapshot of the gate decision, independent of the mutable reporting objects."""
-
-    decision: tuple
-    account: str = field(repr=False)
-    sessions: tuple[MarketSession, ...] = ()
-    live_capital: Decimal | None = None
-    max_notional: Decimal | None = None
-    window: _EntryWindow | None = field(default=None, repr=False)
-
-
 @dataclass
 class PipelineOutcome:
     """What happened to one proposal, and exactly why."""
@@ -210,23 +165,6 @@ class PipelineOutcome:
     # result never came back, which requires reconciliation rather than a retry.
     submission_state: str = "NOT_SENT"
     submitted_intent: OrderIntent | None = None
-
-    _approval: _Approval | None = field(default=None, init=False, repr=False)
-    journal_failed: bool = False
-
-    def _decision(self) -> tuple:
-        review = self.review
-        return (
-            self.proposal.proposal_id, self.proposal.signal.model_dump_json(),
-            self.proposal.intent, self.proposal.shadow, self.is_exit, self.ledger.model_dump_json(),
-            self.final_quantity, self.risk_decision, self.proposal.risk_decision,
-            tuple(self.blockers),
-            None if review is None else (
-                review.proposal_id, review.primary_strategy, review.strategy_version,
-                review.disposition, review.reviewer_available,
-                tuple((f.category, f.message, f.severity) for f in review.findings),
-            ),
-        )
 
     @property
     def client_ref_id(self) -> str:
@@ -335,11 +273,7 @@ class DecisionEngine:
         if not self._record(
             outcome,
             PipelineStage.STRATEGY_SIGNAL,
-            passed=(signal.is_entry and signal.strategy_id == strategy.strategy_id
-                    and signal.strategy_version == strategy.version
-                    and bool(signal.signal_id and signal.symbol and signal.strategy_id
-                             and signal.strategy_version and proposal.proposal_id)
-                    and proposal.proposal_id == ledger.proposal_id),
+            passed=signal.direction is not None,
             reason=f"{signal.strategy_id}@{signal.strategy_version}",
         ):
             return outcome
@@ -378,12 +312,6 @@ class DecisionEngine:
             passed=not already_held,
             reason="already held" if already_held else "no existing position",
         ):
-            return outcome
-
-        if any(source is not None and source.symbol != signal.symbol
-               for source in (quote, book, tradability)):
-            self._record(outcome, PipelineStage.RISK_MANAGER, passed=False,
-                         reason="market data does not match the signal symbol")
             return outcome
 
         # 6. RISK_MANAGER -- unconditional veto.
@@ -509,43 +437,6 @@ class DecisionEngine:
         if not permitted:
             outcome.blockers.extend(blockers)
 
-        review = outcome.review
-        if (review.proposal_id != proposal.proposal_id
-                or review.primary_strategy != signal.strategy_id
-                or review.strategy_version != signal.strategy_version
-                or not review.reviewer_available or proposal.signal is not signal):
-            outcome.blockers.append("assurance missing or mismatched")
-            return outcome
-
-        allowed = self.risk_manager.policy.sessions.allow_entries
-        live = self.risk_manager.trading_mode is TradingMode.LIVE and strategy.may_send_orders
-        limits = self.risk_manager.policy.freshness
-        deadlines = [now + dt.timedelta(seconds=limits.max_quote_age_seconds)]
-        for source, seconds in (
-            (quote, limits.max_quote_age_seconds),
-            (portfolio, limits.max_portfolio_age_seconds),
-            (regime, limits.max_regime_age_seconds),
-            (book, limits.max_quote_age_seconds),
-            (tradability, None),
-        ):
-            if source is None:
-                continue
-            stamp = source.provenance.effective_time
-            if stamp > now:
-                outcome.blockers.append("decision data is future dated")
-                return outcome
-            if seconds is not None:
-                deadlines.append(stamp + dt.timedelta(seconds=seconds))
-            freshness = source.provenance.policy()
-            if freshness is not None and freshness.decision_critical:
-                deadlines.append(stamp + freshness.max_age)
-        outcome._approval = _Approval(
-            outcome._decision(), portfolio.account_number,
-            tuple(session for session in allowed if session.value in strategy.permitted_sessions),
-            self.risk_manager.live_capital_limit if live else None,
-            risk_decision.approved_notional,
-            _EntryWindow(now, min(deadlines), risk_state, self.risk_manager),
-        )
         return outcome
 
     def evaluate_exit(
@@ -575,15 +466,13 @@ class DecisionEngine:
         if not self._record(
             outcome,
             PipelineStage.STRATEGY_SIGNAL,
-            passed=(position is not None and position.side == "long"
-                    and proposal.signal.is_exit and quote.symbol == proposal.symbol
-                    and proposal.proposal_id == ledger.proposal_id),
-            reason="exit signal and position check" if position else "no position to exit",
+            passed=position is not None,
+            reason="exit signal" if position else "no position to exit",
         ):
             return outcome
 
         assert position is not None
-        sellable = min(position.quantity, position.sellable_quantity)
+        sellable = position.sellable_quantity
         price = quote.effective_price
         outcome.final_quantity = sellable
 
@@ -656,10 +545,6 @@ class DecisionEngine:
             passed=price is not None and price > 0,
             reason=f"price {price}",
         )
-        if outcome.cleared_for_submission:
-            outcome._approval = _Approval(
-                outcome._decision(), portfolio.account_number,
-            )
         return outcome
 
     # -- internals ---------------------------------------------------------
@@ -757,14 +642,10 @@ class ExecutionEngine:
         self,
         mode: ExecutionMode = ExecutionMode.SHADOW,
         *,
-        settings: Settings | None = None,
-        entry_store: Path | None = None,
         journal: Callable[[PipelineOutcome, str], None] | None = None,
     ) -> None:
         self.mode = mode
         self.journal = journal
-        self.settings = settings
-        self.entries = EntryStore(entry_store) if entry_store is not None else None
 
     async def submit(
         self,
@@ -783,16 +664,14 @@ class ExecutionEngine:
             # The one thing PAPER adds: the submitter must be a bound method of
             # a broker that verified, at construction, that it can reach only a
             # paper account. Checked by type, not by duck-typing, so no other
-            # broker can satisfy it by growing an attribute. The closed list of
-            # classes lives in jarvis/providers/broker/paper_venues.py.
-            from jarvis.providers.broker.paper_venues import paper_venue_types
+            # broker can satisfy it by growing an attribute.
+            from jarvis.providers.broker.webull_paper import WebullPaperBroker
 
             venue = getattr(submitter, "__self__", None)
-            if not (isinstance(venue, paper_venue_types()) and venue.is_paper_venue is True):
+            if not (isinstance(venue, WebullPaperBroker) and venue.is_paper_venue is True):
                 self._journal(outcome, "paper mode: submitter is not a paper venue")
                 raise SubmissionRefused(
-                    "paper mode may only submit to a verified WebullPaperBroker "
-                    "or AlpacaPaperBroker"
+                    "paper mode may only submit to a verified WebullPaperBroker"
                 )
             waivable = PAPER_WAIVABLE_BLOCKERS
             if paper_waives_review(outcome.review):
@@ -820,9 +699,6 @@ class ExecutionEngine:
         if approved is None or approved <= 0:
             self._journal(outcome, "zero quantity")
             raise SubmissionRefused("approved quantity is zero")
-        if (intent.quantity is None or intent.dollar_amount is not None
-                or not intent.quantity.is_finite() or intent.quantity <= 0):
-            raise SubmissionRefused("a positive share quantity is required")
         if intent.quantity > approved:
             # The last place a size could be inflated between approval and the
             # wire, so it is checked here rather than trusted upstream.
@@ -832,99 +708,15 @@ class ExecutionEngine:
                 f"{approved}"
             )
 
-        approval = outcome._approval
-        if (approval is None or approval.decision != outcome._decision()
-                or outcome.proposal.ledger is not outcome.ledger
-                or outcome.submission_state != "NOT_SENT"):
-            raise SubmissionRefused("missing or changed decision approval")
-        signal = outcome.proposal.signal
-        expected_side = OrderSide.SELL if outcome.is_exit else OrderSide.BUY
-        if (intent.symbol != signal.symbol or intent.side is not expected_side
-                or intent.strategy_id != signal.strategy_id
-                or intent.strategy_version != signal.strategy_version
-                or intent.signal_id not in (None, signal.signal_id)
-                or (not outcome.is_exit and intent.session not in approval.sessions)
-                or ("client_ref_id" in intent.model_fields_set
-                    and intent.client_ref_id != outcome.client_ref_id)
-                or (outcome.proposal.intent is not None and
-                    outcome.proposal.intent.model_dump(exclude={"created_at", "client_ref_id"})
-                    != intent.model_dump(exclude={"created_at", "client_ref_id"}))
-                or (outcome.proposal.intent is not None
-                    and "client_ref_id" in outcome.proposal.intent.model_fields_set
-                    and outcome.proposal.intent.client_ref_id != outcome.client_ref_id)):
-            raise SubmissionRefused("intent differs from approved proposal")
-        intent = intent.model_copy(update={
-            "client_ref_id": outcome.client_ref_id, "signal_id": signal.signal_id,
-        })
-        wire_ref = intent.client_ref_id
-        if self.mode is ExecutionMode.LIVE:
-            settings = self.settings
-            venue = getattr(submitter, "__self__", submitter)
-            if (settings is None or not settings.is_live_trading
-                    or settings.robinhood_account_number != approval.account
-                    or not isinstance(venue, RobinhoodBroker)
-                    or venue.account_number != approval.account):
-                raise SubmissionRefused("unverified live account or authorisation")
-            if not outcome.is_exit and (
-                outcome.proposal.shadow or outcome.proposal.intent is None
-                or not approval.live_capital or approval.live_capital <= 0
-                or approval.live_capital > settings.effective_capital_limit
-            ):
-                raise SubmissionRefused("risk manager lacks matching live authorisation")
-        else:
-            if venue.account_id != approval.account or submitter != venue.send:
-                raise SubmissionRefused("paper account or submitter mismatch")
-            wire_ref = venue.order_payload(intent)["client_order_id"]
-
-        if not outcome.is_exit:
-            if (intent.order_type is not OrderType.LIMIT or not intent.limit_price
-                    or intent.limit_price <= 0 or not approval.max_notional
-                    or intent.quantity * intent.limit_price > approval.max_notional):
-                raise SubmissionRefused("entry requires a limit within approved notional")
-            if self.entries is None:
-                raise SubmissionRefused("durable entry store required")
-            window = approval.window
-            if window is None:
-                raise SubmissionRefused("missing entry approval window")
-            window.check(intent.session)
-            if self.mode is ExecutionMode.LIVE:
-                try:
-                    accounts = response_rows(venue.client.get_accounts(), "accounts")
-                    if select_account(accounts, "0002", agentic=True) != approval.account:
-                        raise SubmissionRefused("incorrect execution account")
-                except Exception:
-                    raise SubmissionRefused("live account verification failed") from None
-            self._journal(outcome, "reserving entry intent")
-            if outcome.journal_failed:
-                raise SubmissionRefused("entry journal unavailable")
-            if approval.decision != outcome._decision():
-                raise SubmissionRefused("decision changed during journalling")
-            window.check(intent.session)
-            try:
-                self.entries.reserve(approval.account, intent, wire_ref)
-            except Exception:
-                raise SubmissionRefused(
-                    "entry reservation failed, duplicate or unresolved order"
-                ) from None
-
-            # Verification, logging or a contended SQLite write may use up
-            # the last seconds of the quote budget. No awaits after this check.
-            try:
-                window.check(intent.session)
-                if self.mode is ExecutionMode.LIVE:
-                    if (venue.account_number != approval.account
-                            or self.settings is not settings or not settings.is_live_trading
-                            or settings.robinhood_account_number != approval.account
-                            or window.manager.trading_mode is not TradingMode.LIVE
-                            or window.manager.live_capital_limit != approval.live_capital
-                            or settings.effective_capital_limit < approval.live_capital):
-                        raise SubmissionRefused("live authorisation changed")
-                elif self.mode is not ExecutionMode.PAPER or venue.account_id != approval.account:
-                    raise SubmissionRefused("paper authorisation changed")
-            except Exception:
-                self.entries.not_sent(approval.account, intent)
-                raise
-
+        # Record the INTENT before the order leaves the process. Recording
+        # after the await -- which this did until it was challenged in review --
+        # means a timeout or a crash between broker acceptance and the write
+        # leaves an order in the market with no local trace. The next run then
+        # sees no record, submits again, and buys the position twice.
+        #
+        # Written first, the worst case is a recorded intent whose outcome is
+        # unknown, which is recoverable by reconciliation. That is a strictly
+        # better failure.
         outcome.submitted_intent = intent
         outcome.ledger.record(
             PipelineStage.ORDER_SUBMISSION,
@@ -932,32 +724,20 @@ class ExecutionEngine:
             f"intent sent: {intent.side} {intent.quantity} {intent.symbol}",
             client_ref_id=outcome.client_ref_id,
         )
-        if outcome.is_exit:
-            self._journal(outcome, "intent recorded, sending")
-        outcome.submission_state = "UNKNOWN"
+        self._journal(outcome, "intent recorded, sending")
+
         try:
             result = await submitter(intent)
-            # The paper adapter copies the request id into its outer
-            # envelope even when a 200 response has an empty/error body.
-            ack = result.get("response") if self.mode is ExecutionMode.PAPER else result
-            if (not isinstance(ack, dict) or ack.get("client_order_id") != wire_ref
-                    or not ack.get("order_id") or ack.get("accepted") is not True
-                    or ack.get("error") or ack.get("errors")
-                    or (self.mode is ExecutionMode.LIVE
-                        and ack.get("account_number") != approval.account)):
-                raise ValueError("missing matching acknowledgement")
-            if not outcome.is_exit:
-                self.entries.acknowledge(approval.account, intent)
         except Exception as exc:
             outcome.submission_state = "UNKNOWN"
             self._journal(outcome, f"OUTCOME UNKNOWN: {type(exc).__name__}")
             raise SubmissionOutcomeUnknown(
                 f"{intent.side} {intent.quantity} {intent.symbol} "
                 f"(ref {outcome.client_ref_id}) left this process and failed "
-                f"with {type(exc).__name__}. The order may or may not "
+                f"with {type(exc).__name__}: {exc}. The order may or may not "
                 "have reached the broker. Reconcile before any retry -- "
                 "resending an accepted order buys the position twice."
-            ) from None
+            ) from exc
 
         outcome.submission_state = "CONFIRMED"
         self._journal(outcome, "submitted")
@@ -965,8 +745,4 @@ class ExecutionEngine:
 
     def _journal(self, outcome: PipelineOutcome, note: str) -> None:
         if self.journal is not None:
-            try:
-                self.journal(outcome, note)
-            except Exception:
-                # Observability must never trap existing risk or hide an unknown send.
-                outcome.journal_failed = True
+            self.journal(outcome, note)

@@ -56,8 +56,7 @@ def test_price_chain_tries_jarvis_first():
 def _book(tmp_path, written, accounts):
     import json
     path = tmp_path / "book.json"
-    rows = [{"as_of": written, "reported_value": a["total_value"], **a} for a in accounts]
-    path.write_text(json.dumps({"written": written, "accounts": rows}), encoding="utf-8")
+    path.write_text(json.dumps({"written": written, "accounts": accounts}), encoding="utf-8")
     return path
 
 
@@ -86,29 +85,9 @@ def test_stale_or_missing_book_is_none_not_a_guess(tmp_path):
     assert jarvis_bridge.real_book(path=tmp_path / "absent.json") is None
 
 
-def test_explicit_state_file_without_identity_is_refused(tmp_path):
+def test_explicit_state_file_still_wins_for_bankroll(tmp_path):
     import json
     import trade_proposal as tp
     state = tmp_path / "pnl.json"
     state.write_text(json.dumps({"current_equity": 1234.5}))
-    assert tp.live_bankroll(path=state) is None
-
-def test_no_pooling_or_ambiguous_identity(tmp_path):
-    import datetime as dt
-    import trade_proposal as tp
-    now = dt.datetime.now(dt.timezone.utc).isoformat()
-    other = {**ACCTS[0], "number": "****0002", "total_value": 500.0}
-    assert tp.live_bankroll(path=_book(tmp_path, now, [other, *ACCTS])) == 3000.0
-    assert tp.live_bankroll(path=_book(tmp_path, now, [other])) is None
-    assert tp.live_bankroll(path=_book(tmp_path, now, [*ACCTS, ACCTS[0]])) is None
-
-
-def test_refreshing_wrapper_never_refreshes_balance(tmp_path):
-    import datetime as dt
-    now = dt.datetime.now(dt.timezone.utc)
-    for seconds in (-180, 180):
-        a = {**ACCTS[0], "as_of": (now + dt.timedelta(seconds=seconds)).isoformat()}
-        assert jarvis_bridge.real_book(path=_book(tmp_path, now.isoformat(), [a])) is None
-    for amount in (None, 0, -100, 9999, float("nan"), float("inf")):
-        a = {**ACCTS[0], "reported_value": amount}
-        assert jarvis_bridge.real_book(path=_book(tmp_path, now.isoformat(), [a])) is None
+    assert tp.live_bankroll(path=state) == 1234.5

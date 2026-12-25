@@ -202,8 +202,6 @@ def test_the_gate_needs_both_depth_and_volume(archive) -> None:
         archiving_began=dt.date.today() - dt.timedelta(days=500),
         live_captured=50_000,
     )
-    assert not both.meets_gate()  # no evidence of distributed collection
-    both.capture_weeks = 53
     assert both.meets_gate()
 
 

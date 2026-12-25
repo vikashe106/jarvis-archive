@@ -166,20 +166,6 @@ class ShadowJournal:
                     f"{utc_now().isoformat()} {type(exc).__name__}: {exc}\n"
                 )
 
-    def record_abstention(self, key: str, symbol: str, strategy_id: str, reason: str) -> bool:
-        """Single-writer scheduled research only. No executable proposal exists."""
-        if self.decisions_for(key):
-            return False
-        self._append(JournalEntry(
-            kind="decision", proposal_id=key, symbol=symbol, strategy_id=strategy_id,
-            at=utc_now(), payload={"shadow": True, "is_exit": False, "submission_state": "NOT_SENT",
-                                   "note": "scheduled shadow run | synthetic abstention",
-                                   "blockers": [reason], "stopped_at": "no_proposal"},
-        ))
-        if not self.decisions_for(key):
-            raise RuntimeError("shadow abstention write failed")
-        return True
-
     def record_decision(self, outcome: Any, note: str = "") -> None:
         """Journal a `PipelineOutcome`, whatever it decided.
 

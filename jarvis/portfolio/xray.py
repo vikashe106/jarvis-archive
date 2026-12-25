@@ -105,36 +105,20 @@ class HoldingXRay:
 
 @dataclass
 class BookStats:
-    account_volatility: float | None
-    account_beta: float | None
+    account_volatility: float
+    account_beta: float
     sleeve_volatility: float
     sleeve_beta: float
-    analysed_weight: float | None  # share of the account inside the covariance
-    excluded_weight: float | None  # holdings left out for lack of history or price
+    analysed_weight: float  # share of the account inside the covariance
+    excluded_weight: float  # holdings left out for lack of history or price
     top_eigen_share: float
-    effective_positions: float | None
-
-
-@dataclass
-class Coverage:
-    reported_value: float | None
-    reconciliation_gap: float | None
-    reconciled_value: float | None
-    priced: float
-    unpriced_symbols: list[str]
-    unpriced: float | None
-    other: dict[str, float]
-    analysed: float
-    excluded_priced: float
-    dollar_coverage: float | None
-    risk_coverage: float | None
+    effective_positions: float
 
 
 @dataclass
 class XRayReport:
     as_of: str
-    total_value: float | None
-    coverage: Coverage
+    total_value: float
     cash: float
     benchmark: str
     window_start: str
@@ -232,8 +216,6 @@ def xray(
     vix_source: str = "not supplied",
     sources: dict[str, str] | None = None,
     series_labels: dict[str, str] | None = None,
-    reported_value: float | None = None,
-    other: dict[str, float] | None = None,
 ) -> XRayReport:
     """Build the report.
 
@@ -244,7 +226,7 @@ def xray(
     """
     if benchmark not in closes.columns or closes[benchmark].dropna().empty:
         raise ValueError(f"benchmark {benchmark} has no prices")
-    closes = closes.where(np.isfinite(closes) & (closes > 0)).sort_index()
+    closes = closes.sort_index()
     closes.index = pd.to_datetime(closes.index)
     as_of = as_of or dt.date.today()
     sectors = sectors or {}
@@ -275,7 +257,7 @@ def xray(
         if not series.empty:
             price = float(series.iloc[-1])
             src = f"{labels.get(h.symbol, 'bars')} {series.index[-1].date()}"
-        elif h.broker_price and math.isfinite(h.broker_price) and h.broker_price > 0:
+        elif h.broker_price:
             price, src = float(h.broker_price), "broker"
         else:
             price, src = None, "none"
@@ -286,19 +268,9 @@ def xray(
             sector=sectors.get(h.symbol, "UNKNOWN"), observations=obs, analysed=False,
         ))
 
-    other = {k: v for k, v in (other or {}).items() if v}
-    priced = sum(r.value for r in rows if r.value is not None)
-    unpriced = [r.symbol for r in rows if r.value is None]
-    total = None if unpriced else cash + priced + sum(other.values())
-    gap = total - reported_value if total is not None and reported_value is not None else None
-    # Broker totals and independently rounded marks may differ by one cent.
-    # Larger gaps can reflect different mark times or a missing exposure.
-    if gap is not None and not math.isclose(total, reported_value, rel_tol=0, abs_tol=0.01000001):
-        notes.append(f"Priced subtotal ${total:,.2f} differs from the broker total. "
-                     "Reconcile marks and positions before using account weights or risk.")
-        total = None
+    total = cash + sum(r.value for r in rows if r.value is not None)
     for r in rows:
-        if r.value is not None and total is not None and total > 0:
+        if r.value is not None and total > 0:
             r.weight = r.value / total
         if r.value is None:
             r.exclusion = "no price"
@@ -306,46 +278,26 @@ def xray(
             r.exclusion = f"only {r.observations} daily returns (< {min_obs})"
         else:
             r.analysed = True
-    if unpriced:
-        notes.append("Unpriced: " + ", ".join(unpriced) + ". Total and account weights UNKNOWN.")
-    if other:
-        notes.append("Outside the covariance: " + ", ".join(other) + ".")
+    if any(r.value is None for r in rows):
+        notes.append("A holding with no price is not in the total value.")
 
     analysed = [r for r in rows if r.analysed]
     sector_weights: dict[str, float] = {}
     for r in rows:
         if r.weight is not None:
             sector_weights[r.sector] = sector_weights.get(r.sector, 0.0) + r.weight
-    if total is not None and total > 0:
+    if total > 0:
         sector_weights["Cash"] = cash / total
-        for name, value in other.items():
-            sector_weights[name] = sector_weights.get(name, 0.0) + value / total
 
     names = [r.symbol for r in analysed]
     refs = [s for s in references if s in returns.columns and s != benchmark]
     # One column per symbol. A holding can also be the benchmark or a reference
     # (holding SPY, or SMH beside an SMH reference); listing it twice made every
     # lookup on it return two values.
-    cols = list(dict.fromkeys([*names, benchmark, *refs]))
+    cols = list(dict.fromkeys(names + [benchmark] + refs))
     panel = returns[cols].dropna() if names else pd.DataFrame()
-    if len(panel) < min_obs:
-        for r in analysed:
-            r.analysed = False
-            r.exclusion = "insufficient overlapping history"
-        analysed = []
-    dollars = sum(r.value for r in analysed)
-    excluded = priced - dollars + sum(other.values())
-    complete = bool(analysed and len(analysed) == len(rows) and not other and total and total > 0)
-    coverage = Coverage(
-        reported_value, gap, total, priced, unpriced, None if unpriced else 0.0,
-        other, dollars, excluded, (cash + dollars) / total if total and total > 0 else None,
-        1.0 if complete else None,
-    )
-    if not complete:
-        notes.append("Account volatility, beta and moves UNKNOWN. Risk shares apply only to "
-                     "analysed holdings. Excluded holdings may dominate account risk.")
     empty = XRayReport(
-        as_of=str(as_of), total_value=total, coverage=coverage, cash=cash, benchmark=benchmark,
+        as_of=str(as_of), total_value=total, cash=cash, benchmark=benchmark,
         window_start="", window_end="", observations=0, holdings=rows, book=None,
         correlation={}, benchmark_correlation={}, optimisers={}, optimiser_stats={},
         sector_weights=sector_weights, vix=vix, vix_source=vix_source, moves=[],
@@ -364,8 +316,8 @@ def xray(
     vols = np.sqrt(np.diag(cov))
     corr = panel.corr()
 
-    w_sleeve = np.array([r.value for r in analysed]) / dollars
-    w_acct = w_sleeve * (dollars / total) if total and total > 0 else None
+    w_acct = np.array([r.weight for r in analysed])
+    w_sleeve = w_acct / w_acct.sum()
     rc = risk_contributions(w_sleeve, cov)
     for i, r in enumerate(analysed):
         r.volatility = float(vols[i])
@@ -376,16 +328,16 @@ def xray(
 
     eig = np.linalg.eigvalsh(corr.loc[names, names].values)
     held_weights = np.array([r.weight for r in rows if r.weight])
-    hhi = float(((held_weights / held_weights.sum()) ** 2).sum()) if held_weights.size else None
+    hhi = float(((held_weights / held_weights.sum()) ** 2).sum())
     book = BookStats(
-        account_volatility=float(math.sqrt(w_acct @ cov @ w_acct)) if complete else None,
-        account_beta=float(w_acct @ betas) if complete else None,
+        account_volatility=float(math.sqrt(w_acct @ cov @ w_acct)),
+        account_beta=float(w_acct @ betas),
         sleeve_volatility=float(math.sqrt(w_sleeve @ cov @ w_sleeve)),
         sleeve_beta=float(w_sleeve @ betas),
-        analysed_weight=float(w_acct.sum()) if w_acct is not None else None,
-        excluded_weight=excluded / total if total and total > 0 else None,
+        analysed_weight=float(w_acct.sum()),
+        excluded_weight=float(sum(r.weight for r in rows if r.weight and not r.analysed)),
         top_eigen_share=float(eig.max() / eig.sum()),
-        effective_positions=1.0 / hhi if hhi and not other else None,
+        effective_positions=1.0 / hhi,
     )
 
     optimisers: dict[str, dict[str, float]] = {"current": dict(zip(names, w_sleeve, strict=True))}
@@ -399,7 +351,7 @@ def xray(
         stats[label] = {"volatility": float(math.sqrt(w @ cov @ w)), "beta": float(w @ betas)}
 
     moves: list[dict[str, float | str]] = []
-    for label, days in MOVE_HORIZONS if complete else ():
+    for label, days in MOVE_HORIZONS:
         row: dict[str, float | str] = {
             "horizon": label,
             "days": days,
@@ -412,7 +364,7 @@ def xray(
         moves.append(row)
 
     return XRayReport(
-        as_of=str(as_of), total_value=total, coverage=coverage, cash=cash, benchmark=benchmark,
+        as_of=str(as_of), total_value=total, cash=cash, benchmark=benchmark,
         window_start=str(panel.index[0].date()), window_end=str(panel.index[-1].date()),
         observations=len(panel), holdings=rows, book=book,
         correlation={a: {b: float(corr.loc[a, b]) for b in names} for a in names},
@@ -436,21 +388,8 @@ def _num(x: float | None, digits: int = 2) -> str:
 
 def _render(rep: XRayReport) -> str:
     out: list[str] = []
-    def money(value):
-        return "UNKNOWN" if value is None else f"${value:,.2f}"
-
-    c = rep.coverage
-    out.append(f"as of {rep.as_of}   reconciled total {money(rep.total_value)}   cash ${rep.cash:,.2f}"
+    out.append(f"as of {rep.as_of}   total ${rep.total_value:,.2f}   cash ${rep.cash:,.2f}"
                f" ({_pct(rep.cash / rep.total_value if rep.total_value else None)})")
-    if c.reported_value is not None:
-        out.append(f"broker total {money(c.reported_value)}   difference at report prices "
-                   f"{money(c.reconciliation_gap)}")
-    out.append(f"priced holdings {money(c.priced)}   unpriced {money(c.unpriced)} "
-               f"({len(c.unpriced_symbols)} names)   other assets {money(sum(c.other.values()))}")
-    out.append(f"analysed {money(c.analysed)}   excluded (known) {money(c.excluded_priced)}"
-               + (" plus unpriced holdings" if c.unpriced_symbols else ""))
-    out.append(f"dollar coverage (including cash) {_pct(c.dollar_coverage)}   "
-               f"risk coverage {_pct(c.risk_coverage)}")
     if rep.window_start:
         out.append(f"window {rep.window_start} .. {rep.window_end}, {rep.observations} "
                    f"daily returns, benchmark {rep.benchmark}")
@@ -477,16 +416,14 @@ def _render(rep: XRayReport) -> str:
         out.extend(["", *rep.notes])
         return "\n".join(out)
     out.append("")
-    if b.account_beta is not None:
-        out.append(f"account   vol {_pct(b.account_volatility)}/yr   beta {b.account_beta:.2f}"
-                   f"   (cash counted at zero)")
+    out.append(f"account   vol {_pct(b.account_volatility)}/yr   beta {b.account_beta:.2f}"
+               f"   (cash counted at zero)")
     out.append(f"invested  vol {_pct(b.sleeve_volatility)}/yr   beta {b.sleeve_beta:.2f}"
                f"   (analysed holdings only, rescaled to 100%)")
     out.append(f"largest correlation eigenvalue: {_pct(b.top_eigen_share, 0)} of the total"
                f" (100% = one single bet)")
-    if b.effective_positions is not None:
-        out.append(f"effective number of positions (1/HHI): {b.effective_positions:.1f}")
-    if b.excluded_weight is not None and b.excluded_weight > 0:
+    out.append(f"effective number of positions (1/HHI): {b.effective_positions:.1f}")
+    if b.excluded_weight > 0:
         out.append(f"excluded from the risk figures: {_pct(b.excluded_weight)} of the account")
 
     names = list(rep.correlation)
@@ -513,22 +450,21 @@ def _render(rep: XRayReport) -> str:
         out.append("  reference points, not targets: they assume the last six months'")
         out.append("  covariance holds, and min variance ignores everything but risk")
 
-    if rep.moves:
-        out.append("")
-        vix = f"VIX {rep.vix:.2f} ({rep.vix_source})" if rep.vix is not None else "VIX UNKNOWN"
-        out.append(f"one-sigma moves   {vix}")
-        for m in rep.moves:
-            line = f"  {m['horizon']:<8} account (own vol) +/-${m['account_realised']:,.0f}"
-            if "index_pct" in m:
-                line += (f"   index +/-{m['index_pct'] * 100:.2f}%"
-                         f"   account at beta {b.account_beta:.2f} +/-${m['account_beta_scaled']:,.0f}")
-            out.append(line)
-        out.append("  roughly 2 days in 3 land inside one sigma; 1 in 20 lands outside two")
+    out.append("")
+    vix = f"VIX {rep.vix:.2f} ({rep.vix_source})" if rep.vix is not None else "VIX UNKNOWN"
+    out.append(f"one-sigma moves   {vix}")
+    for m in rep.moves:
+        line = f"  {m['horizon']:<8} account (own vol) +/-${m['account_realised']:,.0f}"
+        if "index_pct" in m:
+            line += (f"   index +/-{m['index_pct'] * 100:.2f}%"
+                     f"   account at beta {b.account_beta:.2f} +/-${m['account_beta_scaled']:,.0f}")
+        out.append(line)
+    out.append("  roughly 2 days in 3 land inside one sigma; 1 in 20 lands outside two")
 
-        out.append("")
-        out.append("sector weights (of the account)")
-        for s, w in sorted(rep.sector_weights.items(), key=lambda kv: -kv[1]):
-            out.append(f"  {s:<24}{_pct(w):>8}")
+    out.append("")
+    out.append("sector weights (of the account)")
+    for s, w in sorted(rep.sector_weights.items(), key=lambda kv: -kv[1]):
+        out.append(f"  {s:<24}{_pct(w):>8}")
 
     if rep.sources:
         out.append("")

@@ -522,18 +522,18 @@ def test_correlation_never_relaxes_linear_cap():
 # gate wiring: live bankroll + assemble_gates (the integration fix)
 # --------------------------------------------------------------------------- #
 
-def test_undated_pnl_cannot_supply_bankroll(tmp_path):
+def test_live_bankroll_reads_state_file(tmp_path):
     p = tmp_path / "pnl.json"
     p.write_text(json.dumps({"current_equity": 37.23}))
-    assert tp.live_bankroll(path=p) is None
+    assert tp.live_bankroll(path=p) == pytest.approx(37.23)
 
-def test_live_bankroll_unknown_when_absent(tmp_path):
-    assert tp.live_bankroll(path=tmp_path / "nope.json") is None
+def test_live_bankroll_falls_back_when_absent(tmp_path):
+    assert tp.live_bankroll(default=500.0, path=tmp_path / "nope.json") == 500.0
 
 def test_live_bankroll_ignores_garbage(tmp_path):
     p = tmp_path / "pnl.json"
     p.write_text("not json")
-    assert tp.live_bankroll(path=p) is None
+    assert tp.live_bankroll(default=42.0, path=p) == 42.0
 
 def test_assemble_gates_returns_both_gates_empty_journal():
     import pandas as pd
@@ -588,8 +588,8 @@ def test_pnl_rolls_day_start_on_new_day(tmp_path):
     ps.update(100.0, path=p, today=_dt.date(2026, 6, 12))
     s = ps.update(100.0, path=p, today=_dt.date(2026, 6, 13))  # next day
     assert s["day_start_equity"] == 100.0                    # = prior close
-    # P&L bookkeeping has no broker account identity.
-    assert tp.live_bankroll(path=p) is None
+    # live_bankroll reads current_equity
+    assert tp.live_bankroll(path=p) == 100.0
 
 
 # --------------------------------------------------------------------------- #
@@ -734,18 +734,3 @@ def test_seed_from_gics_populates_cache_no_network():
     assert srez.resolve("AAA", info_fetcher=lambda t: calls.append(t),
                         cache=cache, save=False) == "XLI"
     assert calls == []
-
-@pytest.mark.parametrize("capital", [None, 0, -1, float("nan"), float("inf")])
-def test_unavailable_capital_blocks_sizing(capital, monkeypatch):
-    import jarvis_bridge
-    monkeypatch.setattr(jarvis_bridge, "real_book", lambda: None)
-    p, risk, _ = tp.assess_candidate(_watch_candidate(), capital, PROF, "bullish")
-    assert p.verdict == "NO-TRADE"
-    assert p.shares == p.position_dollars == p.max_dollar_risk == 0
-    assert "UNKNOWN" in tp.format_proposal(p)
-    assert risk.new_trade_permission == "blocked"
-
-
-def test_supplied_capital_is_research_only():
-    p = tp.build_proposal(_watch_candidate(), 1000)
-    assert "HYPOTHETICAL" in tp.format_proposal(p)

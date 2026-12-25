@@ -508,15 +508,15 @@ def main(argv: list[str]) -> int:
     import trade_proposal as tp
 
     profile = scfg.SWING_PROFILES.get(a["profile"]) if a["profile"] else None
+    bankroll = a["bankroll"] or tp.live_bankroll()
     cands, bias = sc.scan(watchlist=[a["ticker"].upper()], with_catalysts=1)
     if not cands:
         print(f"No usable data for {a['ticker']}.")
         return 1
-    prop, ors, cs = tp.assess_candidate(cands[0], a["bankroll"], profile, bias.bias)
-    if prop.capital_source == "UNKNOWN":
-        print(tp.format_proposal(prop))
-        return 1
-    bankroll = ors.bankroll
+    ors, cs = tp.assemble_gates(bankroll, profile, bias.bias)
+    prop = tp.build_proposal(cands[0], bankroll=bankroll, profile=profile,
+                             market_bias_label=bias.bias,
+                             open_risk_state=ors, circuit_state=cs)
     active = profile or scfg.SWING_PROFILES[scfg.ACTIVE_SWING_PROFILE]
     thesis = Thesis(reason=a["reason"], invalidation=a["invalidation"],
                     variant_view=a["variant"], signals=tuple(a["signals"]),
@@ -531,7 +531,7 @@ def main(argv: list[str]) -> int:
     print()
     report = check(prop, thesis, ctx)
     print(format_report(report, prop))
-    if not a["no_journal"] and a["bankroll"] is None:
+    if not a["no_journal"]:
         journal(report, thesis)
     return 0
 

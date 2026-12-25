@@ -379,7 +379,7 @@ async def run(args) -> int:
     # Fails closed if the keys reach anything but one paper account.
     try:
         broker = WebullPaperBroker.from_settings(settings)
-        portfolio = broker.portfolio().model_copy(update={"account_number": broker.account_id})
+        portfolio = broker.portfolio()
     except PaperAccountRefused as exc:
         if args.execute:
             print(f"REFUSED: {exc}")
@@ -403,23 +403,8 @@ async def run(args) -> int:
     from jarvis.execution.order_ledger import OrderLedger
 
     ledger = OrderLedger(journal_root)
-    journal_failed = False
-
-    def journal_call(operation, *values, **kwargs):
-        # Auxiliary paper records cannot trap risk. Any failure freezes buys
-        # for this pass. The engine also requires its own durable entry store.
-        nonlocal journal_failed
-        try:
-            return operation(*values, **kwargs)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            journal_failed = True
-            print(f"paper journal unavailable ({type(exc).__name__}); new entries held")
-            return None
-
-    unresolved = []
-    if broker is not None and args.execute:
-        unresolved = journal_call(ledger.reconcile, broker) or []
-    pending_buys |= {o.symbol for o in journal_call(ledger.pending, "BUY") or []}
+    unresolved = ledger.reconcile(broker) if (broker is not None and args.execute) else []
+    pending_buys = pending_buys | {o.symbol for o in ledger.pending("BUY")}
     if unresolved:
         print(f"orders unresolved: {[(o.symbol, o.side, o.state) for o in unresolved]} -- entries held")
     print(f"paper account: value ${portfolio.total_value:,.2f}, cash ${portfolio.cash:,.2f}, "
@@ -461,11 +446,9 @@ async def run(args) -> int:
         RiskManager(hard_policy, risk_state, live_capital_limit=portfolio.total_value),
         reviewer=DecisionAssuranceReviewer(hard_policy),
     )
-    journal = journal_call(ShadowJournal, journal_root / "journal")
     executor = ExecutionEngine(
         ExecutionMode.PAPER if args.execute else ExecutionMode.SHADOW,
-        entry_store=journal_root / "entry-intents.sqlite3",
-        journal=journal.record_decision if journal else None,
+        journal=ShadowJournal(journal_root / "journal").record_decision,
     )
     sent = 0
 
@@ -476,22 +459,20 @@ async def run(args) -> int:
                   f"{intent.symbol} @ {intent.limit_price}")
             return False
         cid = WebullPaperBroker.order_payload(intent)["client_order_id"]
-        journal_call(ledger.reserve, cid, intent.symbol, "BUY" if intent.side is OrderSide.BUY else "SELL",
+        ledger.reserve(cid, intent.symbol, "BUY" if intent.side is OrderSide.BUY else "SELL",
                        float(intent.quantity), float(intent.limit_price), reason=str(intent.reason or ""))
-        if journal_failed and not outcome.is_exit:
-            return False
         try:
             result = await executor.submit(outcome, intent, broker.send)
         except SubmissionRefused as exc:
-            journal_call(ledger.mark, cid, "NOT_SENT", note=f"refused: {exc}"[:200])
+            ledger.mark(cid, "NOT_SENT", note=f"refused: {exc}"[:200])
             print(f"    refused: {exc}")
             return False
         except Exception as exc:
             # The call may have reached the broker. UNKNOWN makes the next run
             # look it up before sending anything new.
-            journal_call(ledger.mark, cid, "UNKNOWN", note=f"send raised {type(exc).__name__}")
+            ledger.mark(cid, "UNKNOWN", note=f"send raised {type(exc).__name__}")
             raise
-        journal_call(ledger.mark, cid, "SUBMITTED")
+        ledger.mark(cid, "SUBMITTED")
         sent += 1
         print(f"    SENT {intent.side} {intent.quantity} {intent.symbol} @ "
               f"{intent.limit_price} ({result['client_order_id'][:8]})")
@@ -503,7 +484,7 @@ async def run(args) -> int:
         # book only makes later gates stricter-or-equal on cash, and the next
         # run re-reads it anyway.
         try:
-            portfolio = broker.portfolio().model_copy(update={"account_number": broker.account_id})
+            portfolio = broker.portfolio()
         except Exception as exc:  # pragma: no cover - network dependent
             print(f"    account re-read failed after send ({type(exc).__name__}); continuing")
         return True
@@ -530,7 +511,7 @@ async def run(args) -> int:
         if ok:
             # Exit logged at the LIMIT: a conservative fill (the fill can only
             # be at or better than it), so the scorecard cannot flatter itself.
-            journal_call(_log_trade, journal_root, {
+            _log_trade(journal_root, {
                 "event": "close", "symbol": symbol, "ts": utc_now().isoformat(),
                 "qty": str(qty), "exit": str(intent.limit_price), "reason": reason,
                 "avg_cost": str(position.average_buy_price) if position else None,
@@ -545,7 +526,7 @@ async def run(args) -> int:
     opens = {}
     trades_path = journal_root / TRADES_FILE
     if trades_path.exists():
-        for line in (journal_call(trades_path.read_text, encoding="utf-8") or "").splitlines():
+        for line in trades_path.read_text(encoding="utf-8").splitlines():
             try:
                 ev = json.loads(line)
             except ValueError:
@@ -575,7 +556,7 @@ async def run(args) -> int:
             "time_stop": (utc_now() + dt.timedelta(days=round(policy.holding_days * 7 / 5))).isoformat(),
         }
         if args.execute:
-            journal_call(_log_trade, journal_root, {"event": "open", "symbol": symbol, "ts": utc_now().isoformat(),
+            _log_trade(journal_root, {"event": "open", "symbol": symbol, "ts": utc_now().isoformat(),
                                       "qty": str(pos.quantity), "entry": str(cost), **stops[symbol],
                                       "backfilled": True, "reason": "stop rebuilt after a crashed run"})
         print(f"  {symbol}: had no stop; rebuilt from avg cost {cost}: stop {stops[symbol]['stop']}, "
@@ -605,7 +586,7 @@ async def run(args) -> int:
     for symbol in set(stops) - held - pending_buys:
         stops.pop(symbol, None)  # neither held nor pending: nothing to protect
     if args.execute:
-        journal_call(_save_state, journal_root, state)
+        _save_state(journal_root, state)
 
     last = state.get("last_rebalance")
     rebalance_due = args.force or not last or dt.date.fromisoformat(last) < today
@@ -650,7 +631,7 @@ async def run(args) -> int:
         if not plan.buys:
             print("intraday: every target held or pending; nothing to retry")
             if args.execute:
-                journal_call(_save_state, journal_root, state)
+                _save_state(journal_root, state)
             return 0
         print("intraday retry of today's targets")
     else:
@@ -682,11 +663,7 @@ async def run(args) -> int:
     for symbol in plan.sells:
         if await sell_all(symbol, "fell out of APEX top-N"):
             stops.pop(symbol, None)
-            journal_call(_save_state, journal_root, state)
-
-    if journal_failed:
-        print("Paper exits evaluated. New entries held for reconciliation.")
-        return 2
+            _save_state(journal_root, state)
 
     print("\nentries")
     pause = journal_root / PAUSE_FILE

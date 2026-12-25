@@ -376,15 +376,15 @@ def test_mark_taken_without_fill_price(tmp_path):
 
 def test_parse_args_no_args():
     ticker, bankroll, profile = tp._parse_args([])
-    # Account snapshot is resolved only after scanning.
-    assert bankroll is None
+    # default bankroll now tracks real account equity (pnl_state), not phantom $10k
+    assert bankroll == tp.live_bankroll()
     assert ticker is None
     assert profile is None
 
 def test_parse_args_ticker_uppercased():
     ticker, bankroll, profile = tp._parse_args(["aapl"])
     assert ticker == "AAPL"
-    assert bankroll is None
+    assert bankroll == tp.live_bankroll()
     assert profile is None
 
 def test_parse_args_ticker_and_bankroll():
@@ -399,9 +399,9 @@ def test_parse_args_full_three_args():
     assert profile is not None
     assert profile.sandbox_only is True
 
-def test_parse_args_invalid_bankroll_blocks():
+def test_parse_args_invalid_bankroll_falls_back():
     _, bankroll, _ = tp._parse_args(["TSLA", "notanumber"])
-    assert bankroll == 0.0   # bad input cannot switch to live sizing
+    assert bankroll == tp.live_bankroll()   # bad input → real equity, not a crash
 
 def test_parse_args_help_flag_stripped():
     ticker, _, _ = tp._parse_args(["-h"])

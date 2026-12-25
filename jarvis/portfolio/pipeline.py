@@ -25,8 +25,10 @@ import datetime as dt
 import json
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 __all__ = ["PipelineOptions", "run_pipeline"]
@@ -87,18 +89,15 @@ def run_pipeline(layer: Any, settings: Any, opts: PipelineOptions, *, log=print)
     notes: list[str] = []
     if damo is None:
         notes.append("Damodaran cache missing: ERP is the 5% ASSUMPTION (run jarvis refdata refresh)")
-    from jarvis.portfolio.capital import read_account
-
     account = opts.account_value
-    account_source = "Hypothetical research capital supplied by caller"
     if account is None:
-        snapshot = read_account(data / "real/book.json")
-        if snapshot is None:
-            raise ValueError("account value UNKNOWN: refresh jarvis xray or supply hypothetical --account-value")
-        account = snapshot["reported_value"]
-        account_source = f"Robinhood {snapshot['number']} via jarvis xray, as of {snapshot['as_of']}"
-    if isinstance(account, bool) or not math.isfinite(account) or account <= 0:
-        raise ValueError("account value must be finite and positive")
+        try:
+            book = json.loads((data / "real/book.json").read_text(encoding="utf-8"))
+            account = sum(a["total_value"] for a in book["accounts"] if a["broker"] == "Robinhood")
+        except (OSError, ValueError, KeyError):
+            account = None
+    if not account:
+        raise ValueError("no account value: run `jarvis xray` or pass --account-value")
 
     # 1. factor screen
     log("1/8 factor screen over the snapshot universe ...")
@@ -124,7 +123,7 @@ def run_pipeline(layer: Any, settings: Any, opts: PipelineOptions, *, log=print)
 
     # 3. deep score
     log("3/8 deep score: reverse DCF, peers, quality, trend, downside ...")
-    priced = layer.closes_many([*cands, "SPY", opts.core, *opts.diversifiers], days=800)
+    priced = layer.closes_many(cands + ["SPY", opts.core, *opts.diversifiers], days=800)
     deep = deep_score(cands, scr, layer, sectors=sectors, damo=damo, rf=rf)
     log(f"    {len(deep)} scored")
 
@@ -159,7 +158,7 @@ def run_pipeline(layer: Any, settings: Any, opts: PipelineOptions, *, log=print)
                                           threshold=opts.corr_threshold)
     full = ranked[(ranked.n_components == 6) & ~ranked.ai_tech]
     reps = [n for n in full.groupby("sector").head(1).index[: opts.sector_reps]]
-    names = list(dict.fromkeys([opts.core, *chosen, *reps, *opts.diversifiers]))
+    names = list(dict.fromkeys([opts.core] + chosen + reps + list(opts.diversifiers)))
     names = [n for n in names if n in priced and priced[n].known]
 
     # 6. optimizer
@@ -177,12 +176,12 @@ def run_pipeline(layer: Any, settings: Any, opts: PipelineOptions, *, log=print)
     for sec in {ranked.loc[n, "sector"] for n in names if n in ranked.index and n not in tech_names}:
         members = [n for n in names if n in ranked.index and n not in tech_names and ranked.loc[n, "sector"] == sec]
         c.groups.append((members, 0.0, opts.sector_max))
-    weights, _msg = max_diversification(returns, c)
+    weights, msg = max_diversification(returns, c)
     stats = book_stats(returns, weights)
 
     # 7. risk report
     log("7/8 risk report ...")
-    closes = pd.DataFrame({n: priced[n].series for n in [*weights.index, "SPY"]})
+    closes = pd.DataFrame({n: priced[n].series for n in list(weights.index) + ["SPY"]})
     rep = xray([HoldingInput(n, x * account / float(closes[n].dropna().iloc[-1])) for n, x in weights.items()],
                0.0, closes, as_of=layer.today, vix=None)
     stress = {}
@@ -215,7 +214,7 @@ def run_pipeline(layer: Any, settings: Any, opts: PipelineOptions, *, log=print)
             v = row.get(col)
             if v is not None and pd.notna(v):
                 add(f"{n}.{col}", v, ranked.loc[n, "discount_source"] if col == "discount" and n in ranked.index
-                    else "jarvis pipeline", "$" if col == "price" else "ratio")
+                    else "jarvis pipeline")
     corr_all = R.corr()
     for n, why in skipped.items():
         other = why.rsplit(" ", 1)[-1]
@@ -230,16 +229,13 @@ def run_pipeline(layer: Any, settings: Any, opts: PipelineOptions, *, log=print)
         add(f"stress.{k}", v, "buy-and-hold of the weights (hindsight)")
     for m in rep.moves:
         add(f"move.{m['horizon']}", m["account_realised"], "X-ray one-sigma, own volatility", "$")
-    add("account", account, account_source, "$")
+    add("account", account, "Robinhood book (jarvis xray)", "$")
     add("rule.corr", opts.corr_threshold, "selection rule")
-    add("rule.tech_min", opts.tech_min, "constraint")
-    add("rule.tech_max", opts.tech_max, "constraint")
-    add("rule.stock_max", opts.stock_max, "constraint")
-    add("rule.stock_min", opts.stock_min, "constraint")
+    add("rule.tech_min", opts.tech_min, "constraint"); add("rule.tech_max", opts.tech_max, "constraint")
+    add("rule.stock_max", opts.stock_max, "constraint"); add("rule.stock_min", opts.stock_min, "constraint")
     add("book.tech_share", float(weights.reindex(tech_names).fillna(0).sum()), "sum of tech weights")
     add("book.beta_spy", rep.book.account_beta if rep.book else None, "X-ray, 6 months")
-    add("universe", float(len(scr)), "factor screen", "count")
-    add("candidates", float(len(cands)), "pipeline", "count")
+    add("universe", float(len(scr)), "factor screen", "count"); add("candidates", float(len(cands)), "pipeline", "count")
     add("scored", float(len(deep)), "pipeline", "count")
     if rf is not None:
         add("rf", rf, rf_src)
@@ -272,7 +268,6 @@ def run_pipeline(layer: Any, settings: Any, opts: PipelineOptions, *, log=print)
          "> Rules-based analysis, not a recommendation and not an order. Every number below traces to the",
          "> evidence file; verify with `jarvis note check`.", "",
          f"Universe {len(scr)} names; {len(cands)} candidates; {len(deep)} scored; account ${account:,.2f}.",
-         account_source,
          f"Tech sleeve {_fmt_pct(float(weights.reindex(tech_names).fillna(0).sum()))} "
          f"(rule {_fmt_pct(opts.tech_min, 0)} to {_fmt_pct(opts.tech_max, 0)}); max pair correlation "
          f"{stats['max_pair_corr']:.2f} ({stats['max_pair'][0]} and {stats['max_pair'][1]}; rule below {opts.corr_threshold:.2f}).", "",
@@ -296,9 +291,8 @@ def run_pipeline(layer: Any, settings: Any, opts: PipelineOptions, *, log=print)
         L.append("| " + " | ".join(cells) + " |")
     L += ["", f"Volatility {_fmt_pct(stats['vol'])}; diversification ratio {stats['DR']:.2f}; effective bets "
           f"{stats['eff_bets']:.1f}; largest risk share {_fmt_pct(stats['max_risk_share'])}; beta vs SPY "
-          + (f"{rep.book.account_beta:.2f}." if rep.book and rep.book.account_beta is not None else "UNKNOWN."),
-          "One-sigma moves: " + "; ".join(f"{m['horizon']} +/-${m['account_realised']:,.0f}" for m in rep.moves) + "."
-          if rep.moves else "Account moves UNKNOWN (incomplete risk coverage).",
+          f"{rep.book.account_beta:.2f}." if rep.book else "",
+          "One-sigma moves: " + "; ".join(f"{m['horizon']} +/-${m['account_realised']:,.0f}" for m in rep.moves) + ".",
           "Hindsight stress: " + "; ".join(f"{k} {v * 100:+.2f}%" for k, v in stress.items()) + " (UNVERIFIED as a forecast).",
           "", f"## Macro regime: {regime}", "",
           "| Indicator | Latest | Date | 10-year percentile | 3-month change |", "|---|---|---|---|---|"]
@@ -323,6 +317,5 @@ def run_pipeline(layer: Any, settings: Any, opts: PipelineOptions, *, log=print)
     L += [f"- {x}" for x in evidence["not_checked"]] or ["- nothing flagged"]
     L += ["- Headline claims are UNVERIFIED unless an 8-K confirms them; read the filing before acting.", ""]
     report = "\n".join(L)
-    note.bind_report(evidence, report, as_of=layer.today.isoformat())
     return PipelineResult(weights=weights, table=table, stats=stats, skipped=skipped, dropped=dropped,
                           evidence=evidence, report=report, notes=notes)

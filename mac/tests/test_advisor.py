@@ -2,7 +2,7 @@
 Focused tests for the new Investment Advisor logic. No network calls — every
 test uses synthetic inputs so it runs deterministically and fast.
 
-Run from mac/ with python3 -m pytest tests/ -q
+Run:  cd ~ && python3 -m pytest tests/ -q
 """
 
 from __future__ import annotations
@@ -14,8 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-# Avoid shadowing the worktree modules with older scripts in the home directory.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path.home()))
 
 import investing_config as cfg
 import regime

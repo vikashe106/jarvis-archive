@@ -76,10 +76,8 @@ async def from_tiingo(settings, symbols: list[str], limit: int) -> list[Archived
             "/tiingo/news",
             params={"tickers": ",".join(symbols), "limit": str(limit)},
         )
-        if not isinstance(payload, list):
-            raise ValueError("invalid Tiingo response")
         retrieved = utc_now()
-        for row in payload:
+        for row in payload if isinstance(payload, list) else []:
             headline = str(row.get("title") or "").strip()
             if not headline:
                 continue
@@ -102,7 +100,6 @@ async def from_tiingo(settings, symbols: list[str], limit: int) -> list[Archived
 
 async def from_finnhub(settings, symbols: list[str]) -> list[ArchivedEvent]:
     out: list[ArchivedEvent] = []
-    successful = 0
     async with FinnhubClient(settings) as client:
         today = dt.date.today()
         week_ago = today - dt.timedelta(days=7)
@@ -118,11 +115,8 @@ async def from_finnhub(settings, symbols: list[str]) -> list[ArchivedEvent]:
                 )
             except Exception:
                 continue
-            if not isinstance(payload, list):
-                continue
-            successful += 1
             retrieved = utc_now()
-            for row in payload:
+            for row in payload if isinstance(payload, list) else []:
                 headline = str(row.get("headline") or "").strip()
                 if not headline:
                     continue
@@ -140,10 +134,6 @@ async def from_finnhub(settings, symbols: list[str]) -> list[ArchivedEvent]:
                         raw=json.dumps(row)[:8000],
                     )
                 )
-    if not successful:
-        raise RuntimeError("no valid Finnhub response")
-    if successful < len(symbols):
-        print(f"partial Finnhub coverage {successful}/{len(symbols)}")
     return out
 
 
@@ -199,7 +189,6 @@ async def main() -> int:
     archive = EventArchive(ARCHIVE_ROOT)
 
     collected: list[ArchivedEvent] = []
-    status = {}
     for label, coroutine in (
         ("tiingo", from_tiingo(settings, symbols, args.limit)),
         ("finnhub", from_finnhub(settings, symbols)),
@@ -209,14 +198,8 @@ async def main() -> int:
             items = await coroutine
             print(f"  {label:<12} {len(items):>5} retrieved")
             collected.extend(items)
-            status[label] = len(items)
         except Exception as exc:  # one dead provider must not lose the others
-            status[label] = "FAILED"
-            print(f"  {label:<12} FAILED {type(exc).__name__}")
-
-    print("sources " + " ".join(f"{name}={value}" for name, value in status.items()))
-    if all(v == "FAILED" for v in status.values()):
-        return 2
+            print(f"  {label:<12} FAILED {type(exc).__name__}: {str(exc)[:90]}")
 
     added = archive.write(collected)
     print(f"\narchived {added} new items ({len(collected)} retrieved, rest already held)")

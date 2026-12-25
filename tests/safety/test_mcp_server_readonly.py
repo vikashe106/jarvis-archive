@@ -47,6 +47,24 @@ def test_server_source_never_touches_execution_or_broker_writes():
         assert pattern not in src, pattern
 
 
+def test_mac_tools_are_served_from_the_same_server():
+    names = {t.name for t in _tools()}
+    expected = {"market_regime", "scan_market", "swing_proposal", "stress_test_portfolio",
+                "position_exit_check", "honest_ledger", "evaluate_stock_swing", "evaluate_stock"}
+    missing = expected - names
+    assert not missing, f"merged server is missing {sorted(missing)}"
+    assert set(mcp_server.MAC_TOOLS) <= names
+
+
+def test_mac_server_source_never_touches_order_paths():
+    mac_src = (Path(mcp_server.__file__).resolve().parents[1] / "mac"
+               / "jarvis_mcp_server.py").read_text(encoding="utf-8")
+    for pattern in ("jarvis.execution", "ExecutionEngine", "place_equity_order", "place_order",
+                    "cancel_order", "submit_order", "RobinhoodBroker", "webull_sdk_execution",
+                    "import sandbox_executor", "from sandbox_executor"):
+        assert pattern not in mac_src, pattern
+
+
 def test_cli_wrapper_refuses_nothing_silently(monkeypatch):
     calls = []
 

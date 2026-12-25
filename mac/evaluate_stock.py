@@ -120,8 +120,9 @@ def evaluate(ticker: str, bankroll: float | None = None, profile_key: str | None
 
     # 6) swing setup + defined-risk proposal (with live risk gates)
     if cand is not None and bias is not None:
+        bk = bankroll if bankroll is not None else tp.live_bankroll()
         profile = scfg.SWING_PROFILES.get(profile_key) if profile_key else None
-        prop = _safe(lambda: _proposal(tp, cand, bankroll, profile, bias))
+        prop = _safe(lambda: _proposal(tp, cand, bk, profile, bias))
         if isinstance(prop, str):
             add(prop)
         out["synth"]["swing_score"] = getattr(cand, "score", None)
@@ -133,7 +134,10 @@ def evaluate(ticker: str, bankroll: float | None = None, profile_key: str | None
 
 
 def _proposal(tp, cand, bankroll, profile, bias):
-    p, _, _ = tp.assess_candidate(cand, bankroll, profile, bias.bias)
+    ors, cs = tp.assemble_gates(bankroll, profile, bias.bias)
+    p = tp.build_proposal(cand, bankroll=bankroll, profile=profile,
+                          market_bias_label=bias.bias, open_risk_state=ors,
+                          circuit_state=cs)
     return tp.format_proposal(p) + f"\n  [verdict={getattr(p, 'verdict', '?')}]"
 
 

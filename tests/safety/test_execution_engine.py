@@ -14,15 +14,7 @@ from decimal import Decimal
 
 import pytest
 
-from jarvis.config import Settings
-from jarvis.core.enums import (
-    DataType,
-    OrderSide,
-    OrderType,
-    SignalDirection,
-    StrategyState,
-    TradingMode,
-)
+from jarvis.core.enums import DataType, OrderSide, OrderType, StrategyState
 from jarvis.core.orders import OrderIntent
 from jarvis.core.pipeline import PipelineStage, PipelineViolation
 from jarvis.core.signals import TradeProposal
@@ -37,31 +29,20 @@ from jarvis.execution.engine import (
     PipelineOutcome,
     SubmissionRefused,
 )
-from jarvis.providers.broker.adapter import RobinhoodBroker
 from jarvis.risk.breakers import RiskState
 from jarvis.risk.manager import RiskManager
 from tests.conftest import make_provenance
 
 
-class SubmitterSpy(RobinhoodBroker):
+class SubmitterSpy:
     """Records every call. The point is proving it was never called."""
 
-    def __init__(self, response=None) -> None:
-        self.client = self
-        self.response = response
+    def __init__(self) -> None:
         self.calls: list[OrderIntent] = []
 
-    account_number = "fixture"
-
-    def get_accounts(self):
-        return {"accounts": [{"account_number": self.account_number, "agentic_allowed": True}]}
-
-    async def __call__(self, intent: OrderIntent) -> dict:
+    async def __call__(self, intent: OrderIntent) -> str:
         self.calls.append(intent)
-        if self.response is not None:
-            return await self.response(intent)
-        return {"client_order_id": intent.client_ref_id, "account_number": self.account_number,
-                "accepted": True, "order_id": "fixture"}
+        return "order-id-1"
 
     @property
     def never_called(self) -> bool:
@@ -70,7 +51,7 @@ class SubmitterSpy(RobinhoodBroker):
 
 @pytest.fixture
 def risk_manager(policy) -> RiskManager:
-    return RiskManager(policy, trading_mode=TradingMode.LIVE, live_capital_limit=Decimal("5000"))
+    return RiskManager(policy, live_capital_limit=Decimal("5000"))
 
 
 @pytest.fixture
@@ -103,8 +84,8 @@ def clear_state() -> RiskState:
 
 
 @pytest.fixture
-def proposal(entry_signal, now) -> TradeProposal:
-    return TradeProposal(signal=entry_signal, shadow=False, intent=intent_for(Decimal("1"), now))
+def proposal(entry_signal) -> TradeProposal:
+    return TradeProposal(signal=entry_signal)
 
 
 def run_entry(
@@ -131,19 +112,6 @@ def run_entry(
 
 
 # -- the decision engine cannot trade ---------------------------------------
-
-
-@pytest.fixture
-def live_engine(tmp_path, portfolio, monkeypatch, now):
-    monkeypatch.setattr("jarvis.execution.engine.utc_now", lambda: now)
-    monkeypatch.setattr(RiskState, "load_default", staticmethod(RiskState))
-    monkeypatch.setattr(SubmitterSpy, "account_number", portfolio.account_number)
-    settings = Settings.model_construct(
-        autonomous_trading_enabled=True, live_capital_limit_usd=Decimal("5000"),
-        robinhood_account_number=portfolio.account_number,
-    )
-    return ExecutionEngine(ExecutionMode.LIVE, settings=settings,
-                           entry_store=tmp_path / "entries.sqlite3")
 
 
 def test_the_decision_engine_has_no_way_to_submit(engine) -> None:
@@ -344,10 +312,7 @@ def test_an_exit_survives_a_broken_reviewer(
 ) -> None:
     """A reviewer outage that trapped a position would be a risk we created."""
     engine = DecisionEngine(risk_manager, reviewer=BrokenReviewer())
-    exit_signal = entry_signal.model_copy(update={
-        "symbol": "HELD", "direction": SignalDirection.EXIT,
-    })
-    fresh_quote = fresh_quote.model_copy(update={"symbol": "HELD"})
+    exit_signal = entry_signal.model_copy(update={"symbol": "HELD"})
     outcome = engine.evaluate_exit(
         TradeProposal(signal=exit_signal), portfolio, fresh_quote
     )
@@ -359,10 +324,7 @@ def test_an_exit_survives_a_tripped_breaker(
     engine, entry_signal, portfolio, fresh_quote
 ) -> None:
     """A halt must stop new risk, never trap existing risk."""
-    exit_signal = entry_signal.model_copy(update={
-        "symbol": "HELD", "direction": SignalDirection.EXIT,
-    })
-    fresh_quote = fresh_quote.model_copy(update={"symbol": "HELD"})
+    exit_signal = entry_signal.model_copy(update={"symbol": "HELD"})
     outcome = engine.evaluate_exit(
         TradeProposal(signal=exit_signal), portfolio, fresh_quote
     )
@@ -373,10 +335,7 @@ def test_an_exit_survives_a_stale_quote(
     engine, entry_signal, portfolio, fresh_quote, now
 ) -> None:
     """Refusing to reduce risk over a few stale seconds is the wrong direction."""
-    exit_signal = entry_signal.model_copy(update={
-        "symbol": "HELD", "direction": SignalDirection.EXIT,
-    })
-    fresh_quote = fresh_quote.model_copy(update={"symbol": "HELD"})
+    exit_signal = entry_signal.model_copy(update={"symbol": "HELD"})
     outcome = engine.evaluate_exit(
         TradeProposal(signal=exit_signal),
         portfolio,
@@ -502,7 +461,7 @@ def test_a_zero_quantity_is_refused(proposal, now) -> None:
 
 
 def test_a_fully_cleared_live_proposal_does_submit(
-    live_engine, engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
+    engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
 ) -> None:
     """The gates must be passable, or they are not gates but a wall."""
     outcome = run_entry(
@@ -510,10 +469,10 @@ def test_a_fully_cleared_live_proposal_does_submit(
         now=now,
     )
     spy = SubmitterSpy()
-    execution = live_engine
+    execution = ExecutionEngine(ExecutionMode.LIVE)
     result = run_sync(execution.submit(outcome, intent_for(Decimal("1"), now), spy))
 
-    assert result["client_order_id"] == outcome.client_ref_id
+    assert result == "order-id-1"
     assert len(spy.calls) == 1
     assert outcome.ledger.has_run(PipelineStage.ORDER_SUBMISSION)
 
@@ -549,7 +508,7 @@ def test_the_default_execution_mode_is_shadow() -> None:
 
 
 def test_the_intent_is_recorded_before_the_order_leaves(
-    live_engine, engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
+    engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
 ) -> None:
     """The ordering that makes an ambiguous failure recoverable."""
     outcome = run_entry(
@@ -562,15 +521,15 @@ def test_the_intent_is_recorded_before_the_order_leaves(
         # By the time the broker call happens, the intent must already be
         # written. Otherwise a crash right here is invisible.
         recorded.append(outcome.ledger.has_run(PipelineStage.ORDER_SUBMISSION))
-        return await SubmitterSpy()(intent)
+        return "ok"
 
-    execution = live_engine
-    run_sync(execution.submit(outcome, intent_for(Decimal("1"), now), SubmitterSpy(submitter_that_checks)))
+    execution = ExecutionEngine(ExecutionMode.LIVE)
+    run_sync(execution.submit(outcome, intent_for(Decimal("1"), now), submitter_that_checks))
     assert recorded == [True]
 
 
 def test_a_failed_submit_raises_outcome_unknown_not_a_retryable_error(
-    live_engine, engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
+    engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
 ) -> None:
     """Resending an accepted order buys the position twice.
 
@@ -587,16 +546,16 @@ def test_a_failed_submit_raises_outcome_unknown_not_a_retryable_error(
     async def times_out(intent):
         raise TimeoutError("broker did not respond")
 
-    execution = live_engine
+    execution = ExecutionEngine(ExecutionMode.LIVE)
     with pytest.raises(SubmissionOutcomeUnknown, match="Reconcile before any retry"):
-        run_sync(execution.submit(outcome, intent_for(Decimal("1"), now), SubmitterSpy(times_out)))
+        run_sync(execution.submit(outcome, intent_for(Decimal("1"), now), times_out))
 
     assert outcome.submission_state == "UNKNOWN"
     assert outcome.needs_reconciliation
 
 
 def test_an_ambiguous_outcome_leaves_a_durable_record(
-    live_engine, engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
+    engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
 ) -> None:
     """The whole point: after a crash there must be evidence an order was sent."""
     from jarvis.execution.engine import SubmissionOutcomeUnknown
@@ -609,9 +568,9 @@ def test_an_ambiguous_outcome_leaves_a_durable_record(
     async def dies(intent):
         raise ConnectionResetError("connection dropped mid-flight")
 
-    execution = live_engine
+    execution = ExecutionEngine(ExecutionMode.LIVE)
     with pytest.raises(SubmissionOutcomeUnknown):
-        run_sync(execution.submit(outcome, intent_for(Decimal("1"), now), SubmitterSpy(dies)))
+        run_sync(execution.submit(outcome, intent_for(Decimal("1"), now), dies))
 
     verdict = outcome.ledger.verdict(PipelineStage.ORDER_SUBMISSION)
     assert verdict is not None
@@ -619,14 +578,14 @@ def test_an_ambiguous_outcome_leaves_a_durable_record(
 
 
 def test_a_confirmed_submission_is_marked_confirmed(
-    live_engine, engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
+    engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now
 ) -> None:
     outcome = run_entry(
         engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state,
         now=now,
     )
     spy = SubmitterSpy()
-    execution = live_engine
+    execution = ExecutionEngine(ExecutionMode.LIVE)
     run_sync(execution.submit(outcome, intent_for(Decimal("1"), now), spy))
     assert outcome.submission_state == "CONFIRMED"
     assert not outcome.needs_reconciliation
@@ -654,203 +613,3 @@ def test_the_client_ref_id_is_stable_for_a_proposal(
     )
     assert outcome.client_ref_id == outcome.client_ref_id
     assert proposal.proposal_id in outcome.client_ref_id
-
-
-@pytest.fixture
-def approved_entry(engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now):
-    outcome = run_entry(engine, proposal, strategy, portfolio, regime, fresh_quote,
-                        clear_state, now=now)
-    assert outcome.cleared_for_submission
-    return outcome
-
-
-@pytest.mark.parametrize("change", [
-    {"symbol": "OTHER"}, {"side": OrderSide.SELL}, {"strategy_id": "other"},
-    {"strategy_version": "other"}, {"strategy_id": None}, {"signal_id": "other"},
-    {"client_ref_id": "other"}, {"limit_price": Decimal("100.06")},
-    {"quantity": None, "dollar_amount": Decimal("5")},
-])
-def test_intent_must_match_approval(approved_entry, live_engine, change):
-    spy = SubmitterSpy()
-    intent = approved_entry.proposal.intent.model_copy(update=change)
-    with pytest.raises(SubmissionRefused):
-        run_sync(live_engine.submit(approved_entry, intent, spy))
-    assert spy.never_called
-
-
-@pytest.mark.parametrize("mutation", ["size", "path", "review", "signal", "account", "mode",
-                                     "store", "journal", "capital", "proposal"])
-def test_changes_after_approval_cannot_authorise_an_order(approved_entry, live_engine, mutation):
-    outcome = approved_entry
-    spy = SubmitterSpy()
-    intent = outcome.proposal.intent
-    if mutation == "size":
-        outcome.final_quantity = Decimal("105")
-        intent = intent.model_copy(update={"quantity": outcome.final_quantity})
-    elif mutation == "path":
-        outcome.is_exit = True
-    elif mutation == "review":
-        outcome.review.disposition = Disposition.BLOCK
-    elif mutation == "signal":
-        outcome.proposal.signal = outcome.proposal.signal.model_copy(update={"symbol": "OTHER"})
-        intent = intent.model_copy(update={"symbol": "OTHER"})
-    elif mutation == "account":
-        spy.account_number = "other"
-    elif mutation == "mode":
-        live_engine.settings = None
-    elif mutation == "store":
-        live_engine.entries = None
-    elif mutation == "journal":
-        live_engine.journal = broken_journal
-    elif mutation == "capital":
-        live_engine.settings = live_engine.settings.model_copy(
-            update={"live_capital_limit_usd": Decimal("1")})
-    else:
-        outcome.proposal.proposal_id = "different"
-    with pytest.raises(SubmissionRefused):
-        run_sync(live_engine.submit(outcome, intent, spy))
-    assert spy.never_called
-
-
-def broken_journal(*_):
-    raise OSError("disk full")
-
-
-def test_exit_survives_failed_journal_and_cannot_buy(
-    engine, entry_signal, portfolio, fresh_quote, live_engine, now,
-):
-    signal = entry_signal.model_copy(update={"symbol": "HELD", "direction": SignalDirection.EXIT})
-    outcome = engine.evaluate_exit(TradeProposal(signal=signal), portfolio,
-                                    fresh_quote.model_copy(update={"symbol": "HELD"}),
-                                    now=now + dt.timedelta(hours=6))
-    live_engine.entries = None
-    live_engine.journal = broken_journal
-    spy = SubmitterSpy()
-    buy = intent_for(Decimal("1"), now).model_copy(update={"symbol": "HELD"})
-    with pytest.raises(SubmissionRefused):
-        run_sync(live_engine.submit(outcome, buy, spy))
-    assert spy.never_called
-    run_sync(live_engine.submit(outcome, buy.model_copy(update={"side": OrderSide.SELL}), spy))
-    assert len(spy.calls) == 1 and outcome.journal_failed
-
-
-def test_restart_blocks_new_risk_until_matching_terminal_order(
-    live_engine, approved_entry, portfolio, now,
-):
-    from jarvis.core.enums import OrderState
-    from jarvis.core.orders import BrokerOrder
-    from jarvis.execution.engine import SubmissionOutcomeUnknown
-    from jarvis.execution.entry_store import EntryStore
-
-    account = portfolio.account_number
-    path = live_engine.entries.path
-
-    async def timeout(intent):
-        assert EntryStore(path).pending(account)[0][0] == intent.client_ref_id
-        raise TimeoutError
-
-    with pytest.raises(SubmissionOutcomeUnknown):
-        run_sync(live_engine.submit(approved_entry, approved_entry.proposal.intent, SubmitterSpy(timeout)))
-    store = EntryStore(path)
-    ref, intent = store.pending(account)[0]
-    other = intent.model_copy(update={"client_ref_id": "other", "signal_id": "other"})
-    order = BrokerOrder(
-        provenance=make_provenance(DataType.ORDER, now), order_id="fixture",
-        client_ref_id=ref, symbol=intent.symbol, side=intent.side, quantity=intent.quantity,
-        order_type=intent.order_type, limit_price=intent.limit_price, state=OrderState.FILLED,
-    )
-    store.reconcile(account, order.model_copy(update={"symbol": "OTHER"}))
-    store.reconcile(account, order.model_copy(update={"state": OrderState.NEW}))
-    with pytest.raises(ValueError, match="unresolved"):
-        store.reserve(account, other, "other")
-    store.reconcile(account, order)
-    store.reconcile(account, order)
-    assert not store.pending(account)
-    import sqlite3
-    with pytest.raises(sqlite3.IntegrityError):
-        store.reserve(account, intent, ref)
-    store.reserve(account, other, "other")
-
-
-@pytest.mark.parametrize("source", ["expiry", "operator", "manager", "persisted", "delayed"])
-def test_new_risk_checked_at_dispatch(
-    source, live_engine, approved_entry, clear_state, risk_manager, now, monkeypatch, portfolio,
-):
-    spy = SubmitterSpy()
-    if source == "expiry":
-        monkeypatch.setattr("jarvis.execution.engine.utc_now",
-                            lambda: now + dt.timedelta(seconds=16))
-    elif source == "operator":
-        clear_state.halt("late halt")
-    elif source == "manager":
-        risk_manager.state.halt("late halt")
-    elif source == "persisted":
-        halted = RiskState()
-        halted.halt("operator on another process")
-        monkeypatch.setattr(RiskState, "load_default", staticmethod(lambda: halted))
-    else:
-        reserve = live_engine.entries.reserve
-
-        def delayed(*args):
-            reserve(*args)
-            clear_state.halt("during durable reservation")
-
-        monkeypatch.setattr(live_engine.entries, "reserve", delayed)
-    with pytest.raises(SubmissionRefused, match=r"expired|breaker"):
-        run_sync(live_engine.submit(approved_entry, approved_entry.proposal.intent, spy))
-    assert spy.never_called
-    assert not live_engine.entries.pending(portfolio.account_number)
-
-
-def test_account_attribute_alone_cannot_identify_a_broker(live_engine, approved_entry, portfolio):
-    called = []
-
-    async def sender(intent):
-        called.append(intent)
-
-    sender.account_number = portfolio.account_number
-    with pytest.raises(SubmissionRefused, match="unverified"):
-        run_sync(live_engine.submit(approved_entry, approved_entry.proposal.intent, sender))
-    assert called == []
-
-
-@pytest.mark.parametrize("change", [{"accepted": False}, {"account_number": "other"},
-                                    {"order_id": None}, {"error": "rejected"}])
-def test_live_order_needs_broker_ack(change, live_engine, approved_entry, portfolio):
-    from jarvis.execution.engine import SubmissionOutcomeUnknown
-
-    async def uncertain(intent):
-        return {**await SubmitterSpy()(intent), **change}
-
-    with pytest.raises(SubmissionOutcomeUnknown):
-        run_sync(live_engine.submit(approved_entry, approved_entry.proposal.intent,
-                                    SubmitterSpy(uncertain)))
-    assert live_engine.entries.pending(portfolio.account_number)
-
-
-@pytest.mark.parametrize("role", [False, "true", None])
-def test_unverified_role_blocks_new_risk(live_engine, approved_entry, role):
-    spy = SubmitterSpy()
-    spy.get_accounts = lambda: {
-        "accounts": [{"account_number": spy.account_number, "agentic_allowed": role}]
-    }
-    with pytest.raises(SubmissionRefused, match="verification"):
-        run_sync(live_engine.submit(approved_entry, approved_entry.proposal.intent, spy))
-    assert spy.never_called
-
-
-def test_approval_does_not_restart_quote_age(
-    engine, proposal, strategy, portfolio, regime, fresh_quote, clear_state, now,
-    live_engine, monkeypatch,
-):
-    stamp = now - dt.timedelta(seconds=14)
-    quote = fresh_quote.model_copy(update={
-        "provenance": make_provenance(DataType.QUOTE, stamp, symbol="TEST"),
-    })
-    outcome = run_entry(engine, proposal, strategy, portfolio, regime, quote, clear_state, now=now)
-    assert outcome.cleared_for_submission
-    monkeypatch.setattr("jarvis.execution.engine.utc_now", lambda: now + dt.timedelta(seconds=2))
-    spy = SubmitterSpy()
-    with pytest.raises(SubmissionRefused, match="expired"):
-        run_sync(live_engine.submit(outcome, proposal.intent, spy))
-    assert spy.never_called

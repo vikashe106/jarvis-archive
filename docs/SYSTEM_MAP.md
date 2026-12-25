@@ -4,12 +4,7 @@
 memory disagrees with this file, this file is checked against the code and the
 disagreement is fixed in one of them. Rules for what wins are at the bottom.
 
-**Every part of Jarvis, listed:** `jarvis_map.yaml` (27 wings, each with its
-pipeline stage, status, verdict, files and open items). This file explains how
-the parts fit; that one says what exists. `scripts/build_jarvis_map.py --check`
-fails when a module belongs to no wing, so new work names the wing it extends.
-
-Windows baseline reconciled 2026-12-10 (Windows desktop, from the repo at `f75bb3f` plus this change).
+Last reconciled: 2026-12-10 (Windows desktop, from the repo at `f75bb3f` plus this change).
 
 ---
 
@@ -121,57 +116,17 @@ Source: operator, 2026-12-10, from the Mac's research. The matching
 | Webull | Mac README: retired. `docs/CAPABILITIES.md`, `docs/PAPER_TRADING.md`, `docs/WEB_APP.md`: live paper book. | Operator, 2026-12-10: retired. Those docs carry a retirement note. Scheduled jobs for it are still present on the desktop (section 7). |
 | Universe | "S&P 1500" (Mac) vs "about 1,400" (`jarvis`) | Measured 2026-12-10: Mac S&P 1500 loader 1,501 names; `jarvis` screen 1,449; 1,112 in both, 389 Mac only, 337 `jarvis` only. Different by design: index membership vs a liquidity filter. |
 | Data defaults | Mac: yfinance / Alpha Vantage. `CLAUDE.md`: Tiingo. | All are in use; `CLAUDE.md` now lists every source and the rules for combining them. |
-| MCP servers | `mac/jarvis_mcp_server.py` needs `mcp` 1.x; `requirements.txt` pins `mcp>=2.3` | The Mac server now imports either version. The desktop registers `jarvis/mcp_server.py` (`.mcp.json`); the Mac registers its own. Same name, different tools. |
+| MCP servers | Two servers both named `jarvis` (18 and 16 tools); the Mac one needed `mcp` 1.x while `requirements.txt` pins `mcp>=2.3` | One server, `jarvis/mcp_server.py`, serves all 34 read-only tools on both machines. Setup: `docs/MCP_SETUP.md`. |
 | Mac tests on Windows | Tests assumed the Mac's home-folder layout and cp1252 files | Paths come from the test file's location; reads are UTF-8. 564 pass here; `test_jarvis_sync.py` stays Mac-only (`fcntl`). |
 | Requirements | `yfinance`, `defusedxml` installed by hand, not listed | Added to `requirements-research.txt`. |
 
 ## 7. Open items
 
-1. **Webull scheduled jobs.** Webull is retired, and these Windows tasks were reported on the desktop on 2026-12-10: `JARVIS paper trade`, `JARVIS paper trade AI`, `JARVIS paper snapshot`, `JARVIS paper review` (Ready) and `JARVIS paper live` (Running; it appears to serve the web app). The weekly paper review still ran on 2026-12-04. Decision needed: which of them to disable.
-2. **Research ledger (merged locally).** Repo-root `research_ledger.jsonl` is canonical. The worktree retains the first 58 entries and appends eight reviewed Mac records and two correction links via `scripts/import_mac_ledger.py`. The home ledger remains untouched. Verify legacy home scripts before allowing further writes.
-3. **Universe (resolved 2026-12-10).** One list, `config/unified_universe.json`: 1,838 names, the union of the S&P 1500 and the `jarvis` screen universe, built by `scripts/build_unified_universe.py`. The Mac scanner adds these names to its S&P 1500 load, and `jarvis screen` reports coverage. 1,688 have price history here; 150 need a backfill (EODHD) before they can be screened. Each stack still applies its own price and liquidity filters.
+1. **Webull scheduled jobs.** Webull is retired, but these Windows scheduled tasks still exist on the desktop: `JARVIS paper trade`, `JARVIS paper trade AI`, `JARVIS paper snapshot`, `JARVIS paper review` (Ready) and `JARVIS paper live` (Running; it appears to serve the web app). The weekly paper review still ran on 2026-12-04. Decision needed: which of them to disable.
+2. **Research ledger.** Two different files carry this name. The `jarvis/` side appends to `research_ledger.jsonl` at the repo root (committed, 58 entries on 2026-12-10, read by the web app and the signal lab). The Mac's `final_exam_backtest.py` appends to `~/research_ledger.jsonl` in the Mac's home folder, which is not in git. Recommended rule: the repo-root file is canonical, and the Mac's entries get merged into it once. Needs the Mac's file, which I cannot see from the desktop.
+3. **Universe.** Not a conflict to fix: the Mac scans the S&P 1500 and the `jarvis` screen applies a liquidity filter, and the overlap is measured (section 6). A decision is whether they should converge on one list.
 4. **Accounts.** Confirm which account is funded.
 5. **Mac keys.** Each machine has its own `.env`, never synced. The Mac's EODHD run implies it has a key; not verified from here.
-
-### Audit worktree changes on 2026-12-12
-
-Windows deployment and broker state remain UNKNOWN. See `docs/REVIEW_FINDINGS.md` and
-`scripts/audit_windows.ps1`. Run the latter read-only on the machine that owns the data.
-Use a single scheduler writer per data root. Windows is the proposed owner.
-
-* Research stays autonomous and execution stays disabled. New exposure requires matching immutable
-  decision terms, account and mode, current approval, journal and durable reservation. Ambiguous sends
-  require reconciliation. No live adapter was enabled. RiskManager retains its veto.
-* X-ray reports exposure coverage, withholds unsupported account risk and exports separate account
-  snapshots. Only the identified fresh manual account feeds the Mac manual review. Explicit capital
-  is hypothetical. The scheduler checks both designated accounts for regular-session stop coverage.
-* The existing catalyst job writes first-seen events to `data/live/catalysts.jsonl`. Briefs,
-  hourly rotating estimates and after-close hypothetical outcomes use `data/research/events.sqlite3`.
-  Inspect with `jarvis context --briefs` or MCP `context_briefs`. Headline links are unverified leads.
-  The session activity job samples one name per rotation in `data/research/activity`. No signed flow.
-* The overnight job targets SPY and the equity watchlist using EODHD in `data/research/eodhd`.
-  It no longer invokes Webull. Full-universe operational store freshness requires separate verification.
-  Shadow abstentions and counterfactual outcomes use `data/shadow`. See `docs/audit-evidence.md` for note checks.
-* Archive gates use valid timestamps and observed UTC weeks. Event outcomes require exact exchange dates
-  for both series, beginning at the next session close, with the standing round-trip deduction.
-  The historical data subscription scenarios are excluded from current economics by operator instruction.
-
-### Independent acceptance review (Claude, Mac, 2026-12-12)
-
-* `jarvis/alerting/outbox.py` is a local delivery queue for research alerts. Messages use stable ids and
-  are queued once. Each attempt commits SENDING before the sink runs. A sink exception, or a crash during
-  the send, leaves the message UNKNOWN and it is never resent automatically. A definite failure retries up
-  to `max_attempts` and then becomes FAILED. Verification uses `RecordingSink`, which writes a local file.
-  `catalyst_watch` now enqueues each batch of material events (and each macro-regime change) under a
-  stable id in `data/live/alert_outbox.sqlite3`, then delivers through `notify.outbox_sink`. Failures
-  that happen before a request leaves the machine (channel not configured, `URLError`) are retried on
-  the next 10-minute run. A read timeout or mid-session SMTP error is recorded as UNKNOWN and not resent.
-  The APEX scan alert still calls `send_all` directly.
-* `EntryStore.reconcile` has no production caller. The only production `ExecutionEngine` is the retired
-  paper runner `scripts/run_paper_apex.py`. One ambiguous entry there would block new entries on that
-  account until an operator resolves the row by hand. That fails closed, but the resolution path is unwired.
-* `RobinhoodBroker` has no order method, so no real LIVE submitter exists. The LIVE acknowledgement shape
-  that `ExecutionEngine.submit` checks has not been compared with any real broker response.
 
 ## 8. How a change reaches both machines
 
@@ -208,4 +163,3 @@ memory file. A memory note is a pointer to the repo, never the only copy.
 | Data providers | `DATA_CATALOG.md`, `docs/FUTURE_DATA_GAPS.md` |
 | Mac tool guide and prompts | `mac/README.md` |
 | Web app | `docs/WEB_APP.md` |
-| Every wing, its status and open items | `jarvis_map.yaml` (`scripts/build_jarvis_map.py`) |

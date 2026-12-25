@@ -104,6 +104,3 @@ data/real/
 
 # Runtime state and caches of the Mac modules when run on Windows (mac/win_run.py).
 data/mac/
-
-# outside-model handoff bundle
-handoff/
