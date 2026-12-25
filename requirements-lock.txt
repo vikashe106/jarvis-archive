@@ -1,0 +1,117 @@
+# Exact versions shared by both machines (Windows desktop and Mac).
+# Install:  python -m pip install -r requirements-lock.txt
+# Built 2026-12-13 from the desktop .venv that passes both suites, with numpy
+# moved from 2.5.2 to 2.4.6 (see the cap in requirements.txt). The loose
+# requirements*.txt files say what is allowed; this file says what is installed.
+# To change a version: edit it here, reinstall, run both test suites on both
+# machines, and commit the change with the test results.
+# Packages marked win32 are pulled in only on Windows (keyring, pytest, click).
+# On the Mac, uvicorn[standard] also installs uvloop, which is not pinned here.
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.14.2
+attrs==26.1.0
+beautifulsoup4==4.15.0
+cachetools==5.5.2
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.1
+click==8.5.0
+cloudpickle==3.1.2
+colorama==0.4.6 ; sys_platform == "win32"
+contourpy==1.3.3
+coverage==7.16.0
+cryptography==42.0.8
+curl_cffi==0.17.0
+cycler==0.12.1
+defusedxml==0.7.1
+duckdb==1.5.5
+et_xmlfile==2.0.0
+fastapi==0.141.1
+fonttools==4.64.0
+formulaic==1.2.2
+freezegun==1.5.5
+grpcio==1.69.0
+h11==0.16.0
+httpcore2==2.16.2
+httpcore==1.0.9
+httptools==0.8.0
+httpx2==2.16.2
+httpx==0.28.1
+idna==3.19
+iniconfig==2.3.0
+interface_meta==2.0.1
+jaraco.classes==3.4.0
+jaraco.context==6.1.2
+jaraco.functools==4.6.0
+jmespath==0.10.0
+joblib==1.6.0
+jsonschema-specifications==2025.9.1
+jsonschema==4.26.0
+keyring==25.7.0
+kiwisolver==1.5.1
+lightgbm==4.7.0
+lxml==6.2.0
+matplotlib==3.11.1
+mcp-types==2.3.0
+mcp==2.3.0
+more-itertools==11.1.0
+narwhals==2.25.0
+numpy==2.4.6
+openpyxl==3.1.5
+opentelemetry-api==1.45.2
+packaging==26.3
+paho-mqtt==1.6.1
+pandas==2.3.3
+patsy==1.0.3
+peewee==4.5.3
+pillow==12.3.0
+platformdirs==4.14.9
+pluggy==1.6.0
+protobuf==5.29.6
+pyarrow==25.0.1
+pycparser==3.0
+pydantic_core==2.46.5
+pydantic-settings==2.15.0
+pydantic==2.13.5
+Pygments==2.21.0
+PyJWT==2.15.1
+pyparsing==3.3.2
+pytest-asyncio==1.4.0
+pytest-cov==7.1.0
+pytest==9.1.1
+python-dateutil==2.9.0.post0
+python-docx==1.2.0
+python-dotenv==1.2.3
+python-multipart==0.0.34
+pytz==2026.3.post1
+pywin32-ctypes==0.2.3 ; sys_platform == "win32"
+pywin32==312 ; sys_platform == "win32"
+PyYAML==6.0.3
+referencing==0.37.0
+requests==2.34.2
+respx==0.23.1
+rpds-py==2026.9.1
+ruff==0.16.5
+scikit-learn==1.9.0
+scipy==1.18.1
+six==1.17.0
+soupsieve==4.1.3
+sse-starlette==3.7.1
+starlette==1.6.0
+statsmodels==0.15.0
+structlog==26.1.0
+tenacity==9.1.4
+threadpoolctl==3.6.0
+truststore==0.10.5
+typing_extensions==4.16.0
+typing-inspection==0.4.4
+tzdata==2026.3
+urllib3==2.8.0
+uvicorn==0.52.4
+watchfiles==1.2.0
+websockets==17.1
+webull-openapi-python-sdk==3.0.1
+wrapt==2.4.0
+xgboost==3.4.1
+yfinance==1.8.0

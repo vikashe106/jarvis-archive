@@ -123,6 +123,7 @@ Source: operator, 2026-12-10, from the Mac's research. The matching
 | Data defaults | Mac: yfinance / Alpha Vantage. `CLAUDE.md`: Tiingo. | All are in use; `CLAUDE.md` now lists every source and the rules for combining them. |
 | MCP servers | `mac/jarvis_mcp_server.py` needs `mcp` 1.x; `requirements.txt` pins `mcp>=2.3` | The Mac server now imports either version. The desktop registers `jarvis/mcp_server.py` (`.mcp.json`); the Mac registers its own. Same name, different tools. |
 | Mac tests on Windows | Tests assumed the Mac's home-folder layout and cp1252 files | Paths come from the test file's location; reads are UTF-8. 564 pass here; `test_jarvis_sync.py` stays Mac-only (`fcntl`). |
+| One environment (2026-12-13) | 33 Mac tests failed on Windows (numpy 2.5 + pandas 2.3.3 timedelta warning); `jarvis_sync.py` needed `fcntl`; each machine installed its own versions | `requirements-lock.txt` pins exact versions for both machines (numpy capped below 2.5). The sync hook locks with `msvcrt` on Windows. In a venv built from the lock, all 589 Mac tests pass on Windows, `test_jarvis_sync.py` included. |
 | Requirements | `yfinance`, `defusedxml` installed by hand, not listed | Added to `requirements-research.txt`. |
 
 ## 7. Open items
@@ -181,6 +182,10 @@ Use a single scheduler writer per data root. Windows is the proposed owner.
 | Desktop → GitHub | `scripts/jarvis_autopush.py --install-hook` | **Not installed** (opt-in) |
 | GitHub → desktop | `git pull --rebase origin main` | Manual |
 | Docs | This file is edited on either side and goes through the same path | — |
+
+**Python packages:** both machines install from `requirements-lock.txt`
+(`python -m pip install -r requirements-lock.txt`). A version change is made
+there, tested on both machines, and committed.
 
 **Not synced, by design:** each machine's `.env` (keys) and each Claude's private
 memory. Anything both machines must know goes into the repo, not into a chat or a

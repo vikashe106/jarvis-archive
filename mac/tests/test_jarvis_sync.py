@@ -219,3 +219,15 @@ def test_hook_hands_failures_to_claude(world):
     world.mac_commit("tests/test_bad.py", BAD_TEST)
     code, _, err = _hook(world)
     assert code == 2 and "mac/tests failed" in err
+
+
+def test_hook_lock_is_exclusive_on_this_platform(tmp_path):
+    """The Stop-hook lock (fcntl on the Mac, msvcrt on Windows) refuses a second
+    holder while the first has it, and frees it on unlock."""
+    path = tmp_path / "sync.lock"
+    with open(path, "w") as first, open(path, "w") as second:
+        assert js._try_lock(first)
+        assert not js._try_lock(second)
+        js._unlock(first)
+        assert js._try_lock(second)
+        js._unlock(second)

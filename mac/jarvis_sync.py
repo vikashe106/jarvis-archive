@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
@@ -53,6 +52,34 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+try:                                   # POSIX (the Mac)
+    import fcntl
+except ImportError:                    # Windows: same non-blocking lock via msvcrt
+    fcntl = None
+    import msvcrt
+
+
+def _try_lock(f) -> bool:
+    """Take an exclusive, non-blocking lock on an open file; False if held."""
+    try:
+        if fcntl is not None:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(f) -> None:
+    if fcntl is not None:
+        fcntl.flock(f, fcntl.LOCK_UN)
+    else:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
 
 REPO = Path(os.environ.get("JARVIS_SYNC_REPO", str(Path.home())))
 STATE = Path(os.environ.get("JARVIS_SYNC_STATE", str(Path.home() / ".jarvis_sync.json")))
@@ -389,9 +416,8 @@ def hook(sync: Sync, payload: dict, out=sys.stdout, err=sys.stderr) -> int:
     if cwd != sync.repo.resolve():
         return 0                                     # another project: not ours
     lock = open(sync.state_path.with_suffix(".lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    if not _try_lock(lock):
+        lock.close()
         return 0                                     # another session is syncing
     try:
         if sync.load() is None:
@@ -423,7 +449,7 @@ def hook(sync: Sync, payload: dict, out=sys.stdout, err=sys.stderr) -> int:
                   file=out)
         return 0
     finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        _unlock(lock)
         lock.close()
 
 

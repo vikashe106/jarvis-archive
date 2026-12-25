@@ -8,7 +8,10 @@ PyYAML>=6.0
 structlog>=24.1
 python-dateutil>=2.9
 tzdata>=2024.1
-numpy>=1.26,<3
+# numpy 2.5 deprecates the 'generic' timedelta unit, and pandas 2.3.3 still uses
+# it inside pd.Timedelta(days=n); pytest turns that warning into an error, which
+# broke 33 mac/ tests on Windows. Lift this cap when pandas moves to 3.x.
+numpy>=1.26,<2.5
 pandas>=2.2,<3
 pyarrow>=16.0
 duckdb>=1.0
